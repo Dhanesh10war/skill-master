@@ -1,0 +1,909 @@
+"""Production-ready FastMCP server for QAOA-based binary decision optimization.
+
+Formulates multi-variable decisions with linear values, pairwise interactions,
+and algebraic hard-constraint penalties as a QUBO problem, maps x_i in {0, 1}
+to Ising spins z_i in {+1, -1} via x_i = (1 - z_i) / 2, optimizes a
+parameterized QAOA ansatz (qaoa_ansatz, reps=3) on AerSimulator using COBYLA
+with a CVaR (alpha=0.25) tail objective, and samples 4096 shots to return the
+top collapsed configurations.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import re
+from typing import Any
+
+import numpy as np
+from mcp.server.fastmcp import FastMCP
+from qiskit import QuantumCircuit, transpile
+from qiskit.circuit.library import qaoa_ansatz
+from qiskit.quantum_info import SparsePauliOp
+from qiskit_aer import AerSimulator
+from scipy.optimize import minimize
+
+logger = logging.getLogger("quantum-state-optimizer")
+# Prevent Qiskit transpiler pass timings from spamming stderr under FastMCP logging.
+logging.getLogger("qiskit").setLevel(logging.WARNING)
+logging.getLogger("qiskit_aer").setLevel(logging.WARNING)
+
+MAX_QUBITS = 14
+WEIGHT_MIN = -10.0
+WEIGHT_MAX = 10.0
+PENALTY_WEIGHT = 50.0
+QAOA_REPS = 3
+COBYLA_MAXITER = 120
+CVAR_ALPHA = 0.25
+DEFAULT_SHOTS = 4096
+DEFAULT_SEED = 42
+TOP_K_STATES = 3
+
+mcp = FastMCP("quantum-state-optimizer")
+
+
+def _round_clean(value: float, digits: int = 6) -> float:
+    """Round a float and normalize signed negative zero to 0.0."""
+    rounded = round(float(value), digits)
+    return 0.0 if rounded == 0.0 else rounded
+
+
+class InputValidationError(ValueError):
+    """Structured validation error returned cleanly to MCP callers."""
+
+    def __init__(
+        self,
+        message: str,
+        field: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.field = field
+        self.details = details or {}
+
+
+def _is_strict_int(value: Any) -> bool:
+    """Return True if value is an int and not a bool."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_strict_number(value: Any) -> bool:
+    """Return True if value is a finite int/float and not a bool."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+def _validate_index(value: Any, num_vars: int, field: str) -> int:
+    """Validate a single variable index is an integer within [0, num_vars - 1]."""
+    if not _is_strict_int(value):
+        raise InputValidationError(
+            f"Expected an integer index for '{field}', got {type(value).__name__}.",
+            field=field,
+            details={"value": repr(value)},
+        )
+    if value < 0 or value >= num_vars:
+        raise InputValidationError(
+            f"Index {value} in '{field}' is out of bounds for {num_vars} variables "
+            f"(valid range: 0..{num_vars - 1}).",
+            field=field,
+            details={"index": value, "valid_range": [0, num_vars - 1]},
+        )
+    return value
+
+
+def _validate_index_list(
+    indices: Any,
+    num_vars: int,
+    field: str,
+    min_len: int,
+) -> list[int]:
+    """Validate a list of unique variable indices."""
+    if not isinstance(indices, list):
+        raise InputValidationError(
+            f"Expected a list of integers for '{field}'.",
+            field=field,
+            details={"got_type": type(indices).__name__},
+        )
+    if len(indices) < min_len:
+        raise InputValidationError(
+            f"'{field}' requires at least {min_len} index(es), got {len(indices)}.",
+            field=field,
+            details={"min_len": min_len, "actual_len": len(indices)},
+        )
+    validated: list[int] = []
+    seen: set[int] = set()
+    for pos, raw_idx in enumerate(indices):
+        idx = _validate_index(raw_idx, num_vars, f"{field}[{pos}]")
+        if idx in seen:
+            raise InputValidationError(
+                f"Duplicate index {idx} found in '{field}'.",
+                field=field,
+                details={"duplicate_index": idx},
+            )
+        seen.add(idx)
+        validated.append(idx)
+    return validated
+
+
+def _validate_inputs(
+    variables: list[str],
+    linear_weights: list[float],
+    quadratic_interactions: list[tuple[int, int, float]] | list[list[float]] | None,
+    hard_constraints: list[dict[str, Any]] | None,
+    shots: int,
+    seed: int,
+) -> tuple[
+    list[str],
+    list[float],
+    list[tuple[int, int, float]],
+    list[dict[str, Any]],
+    int,
+    int,
+]:
+    """Validate all tool arguments and return normalized Python structures."""
+    if not isinstance(variables, list) or len(variables) == 0:
+        raise InputValidationError(
+            "'variables' must be a non-empty list of unique variable names.",
+            field="variables",
+        )
+    num_vars = len(variables)
+    if num_vars > MAX_QUBITS:
+        raise InputValidationError(
+            f"Number of variables ({num_vars}) exceeds the {MAX_QUBITS}-qubit ceiling.",
+            field="variables",
+            details={"num_variables": num_vars, "max_qubits": MAX_QUBITS},
+        )
+
+    clean_vars: list[str] = []
+    seen_names: set[str] = set()
+    for i, name in enumerate(variables):
+        if not isinstance(name, str) or not name.strip():
+            raise InputValidationError(
+                f"'variables[{i}]' must be a non-empty string.",
+                field=f"variables[{i}]",
+                details={"value": repr(name)},
+            )
+        stripped = name.strip()
+        if stripped in seen_names:
+            raise InputValidationError(
+                f"Duplicate variable name '{stripped}' at variables[{i}]. "
+                "Variable names must be unique.",
+                field=f"variables[{i}]",
+                details={"duplicate_name": stripped},
+            )
+        seen_names.add(stripped)
+        clean_vars.append(stripped)
+
+    if not isinstance(linear_weights, list) or len(linear_weights) != num_vars:
+        actual = len(linear_weights) if isinstance(linear_weights, list) else None
+        raise InputValidationError(
+            f"'linear_weights' length ({actual}) must match 'variables' length ({num_vars}).",
+            field="linear_weights",
+            details={"expected_length": num_vars, "actual_length": actual},
+        )
+
+    clean_linear: list[float] = []
+    for i, w in enumerate(linear_weights):
+        if not _is_strict_number(w):
+            raise InputValidationError(
+                f"'linear_weights[{i}]' must be a finite number.",
+                field=f"linear_weights[{i}]",
+                details={"value": repr(w)},
+            )
+        wf = float(w)
+        if wf < WEIGHT_MIN or wf > WEIGHT_MAX:
+            raise InputValidationError(
+                f"'linear_weights[{i}]' ({wf}) must be within [{WEIGHT_MIN}, {WEIGHT_MAX}].",
+                field=f"linear_weights[{i}]",
+                details={"value": wf, "bounds": [WEIGHT_MIN, WEIGHT_MAX]},
+            )
+        clean_linear.append(wf)
+
+    raw_quad = [] if quadratic_interactions is None else quadratic_interactions
+    if not isinstance(raw_quad, list):
+        raise InputValidationError(
+            "'quadratic_interactions' must be a list of [idx_a, idx_b, weight] triples.",
+            field="quadratic_interactions",
+            details={"got_type": type(raw_quad).__name__},
+        )
+
+    clean_quad: list[tuple[int, int, float]] = []
+    for pos, item in enumerate(raw_quad):
+        item_field = f"quadratic_interactions[{pos}]"
+        if not isinstance(item, (list, tuple)) or len(item) != 3:
+            raise InputValidationError(
+                f"'{item_field}' must be a 3-element tuple/list [idx_a, idx_b, weight].",
+                field=item_field,
+                details={"value": repr(item)},
+            )
+        raw_a, raw_b, raw_w = item
+        idx_a = _validate_index(raw_a, num_vars, f"{item_field}[0]")
+        idx_b = _validate_index(raw_b, num_vars, f"{item_field}[1]")
+        if idx_a == idx_b:
+            raise InputValidationError(
+                f"Self-interaction ({idx_a}, {idx_b}) in '{item_field}' is not allowed; "
+                "add standalone effects to 'linear_weights' instead.",
+                field=item_field,
+                details={"idx_a": idx_a, "idx_b": idx_b},
+            )
+        if not _is_strict_number(raw_w):
+            raise InputValidationError(
+                f"Weight in '{item_field}[2]' must be a finite number.",
+                field=f"{item_field}[2]",
+                details={"value": repr(raw_w)},
+            )
+        wf = float(raw_w)
+        if wf < WEIGHT_MIN or wf > WEIGHT_MAX:
+            raise InputValidationError(
+                f"Weight {wf} in '{item_field}[2]' must be within [{WEIGHT_MIN}, {WEIGHT_MAX}].",
+                field=f"{item_field}[2]",
+                details={"value": wf, "bounds": [WEIGHT_MIN, WEIGHT_MAX]},
+            )
+        clean_quad.append((idx_a, idx_b, wf))
+
+    raw_constraints = [] if hard_constraints is None else hard_constraints
+    if not isinstance(raw_constraints, list):
+        raise InputValidationError(
+            "'hard_constraints' must be a list of constraint objects.",
+            field="hard_constraints",
+            details={"got_type": type(raw_constraints).__name__},
+        )
+
+    clean_constraints: list[dict[str, Any]] = []
+    for pos, rule in enumerate(raw_constraints):
+        c_field = f"hard_constraints[{pos}]"
+        if not isinstance(rule, dict):
+            raise InputValidationError(
+                f"'{c_field}' must be a dict object.",
+                field=c_field,
+                details={"got_type": type(rule).__name__},
+            )
+        c_type = rule.get("type")
+        if c_type == "mutex":
+            extra = sorted(set(rule.keys()) - {"type", "indices"})
+            if extra:
+                raise InputValidationError(
+                    f"Unexpected key(s) {extra} in mutex constraint '{c_field}'. "
+                    "Allowed keys: ['type', 'indices'].",
+                    field=c_field,
+                    details={"unexpected_keys": extra},
+                )
+            indices = _validate_index_list(
+                rule.get("indices"), num_vars, f"{c_field}.indices", min_len=2
+            )
+            clean_constraints.append({"type": "mutex", "indices": indices})
+        elif c_type == "exact_k":
+            extra = sorted(set(rule.keys()) - {"type", "indices", "k"})
+            if extra:
+                raise InputValidationError(
+                    f"Unexpected key(s) {extra} in exact_k constraint '{c_field}'. "
+                    "Allowed keys: ['type', 'indices', 'k'].",
+                    field=c_field,
+                    details={"unexpected_keys": extra},
+                )
+            indices = _validate_index_list(
+                rule.get("indices"), num_vars, f"{c_field}.indices", min_len=1
+            )
+            if "k" not in rule or not _is_strict_int(rule["k"]):
+                raise InputValidationError(
+                    f"'{c_field}.k' must be an integer.",
+                    field=f"{c_field}.k",
+                    details={"value": repr(rule.get("k"))},
+                )
+            k_val = int(rule["k"])
+            if k_val < 0 or k_val > len(indices):
+                raise InputValidationError(
+                    f"'{c_field}.k' ({k_val}) must be between 0 and len(indices) ({len(indices)}).",
+                    field=f"{c_field}.k",
+                    details={"k": k_val, "max_k": len(indices)},
+                )
+            clean_constraints.append({"type": "exact_k", "indices": indices, "k": k_val})
+        elif c_type == "requires":
+            extra = sorted(set(rule.keys()) - {"type", "if_index", "then_index"})
+            if extra:
+                raise InputValidationError(
+                    f"Unexpected key(s) {extra} in requires constraint '{c_field}'. "
+                    "Allowed keys: ['type', 'if_index', 'then_index'].",
+                    field=c_field,
+                    details={"unexpected_keys": extra},
+                )
+            if_idx = _validate_index(rule.get("if_index"), num_vars, f"{c_field}.if_index")
+            then_idx = _validate_index(rule.get("then_index"), num_vars, f"{c_field}.then_index")
+            if if_idx == then_idx:
+                raise InputValidationError(
+                    f"'{c_field}' has identical if_index and then_index ({if_idx}).",
+                    field=c_field,
+                    details={"if_index": if_idx, "then_index": then_idx},
+                )
+            clean_constraints.append(
+                {"type": "requires", "if_index": if_idx, "then_index": then_idx}
+            )
+        else:
+            raise InputValidationError(
+                f"Unsupported constraint type {c_type!r} in '{c_field}'. "
+                "Supported types: 'mutex', 'exact_k', 'requires'.",
+                field=f"{c_field}.type",
+                details={"value": repr(c_type)},
+            )
+
+    if not _is_strict_int(shots) or shots < 1:
+        raise InputValidationError(
+            f"'shots' must be a positive integer, got {shots!r}.",
+            field="shots",
+            details={"value": repr(shots)},
+        )
+
+    if not _is_strict_int(seed) or seed < 0:
+        raise InputValidationError(
+            f"'seed' must be a non-negative integer, got {seed!r}.",
+            field="seed",
+            details={"value": repr(seed)},
+        )
+
+    return clean_vars, clean_linear, clean_quad, clean_constraints, shots, seed
+
+
+def build_qubo(
+    linear_weights: list[float],
+    quadratic_interactions: list[tuple[int, int, float]],
+    hard_constraints: list[dict[str, Any]],
+    penalty_weight: float = PENALTY_WEIGHT,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Construct upper-triangular objective and penalized QUBO matrices.
+
+    Maximizing f(x) = sum_i w_i x_i + sum_{a,b} J_{ab} x_a x_b is equivalent
+    to minimizing E(x) = x^T Q_obj x, where Q_obj[i, i] = -w_i and
+    Q_obj[i, j] = -sum J_{ij} (i < j). Hard constraints add non-negative
+    algebraic penalty polynomials scaled by ``penalty_weight``.
+
+    Returns:
+        Tuple of ``(q_objective, q_penalized, penalty_offset)``.
+    """
+    n = len(linear_weights)
+    q_obj = np.zeros((n, n), dtype=np.float64)
+    for i, w in enumerate(linear_weights):
+        q_obj[i, i] = -float(w)
+
+    for a, b, w in quadratic_interactions:
+        i, j = (a, b) if a < b else (b, a)
+        q_obj[i, j] += -float(w)
+
+    q_total = q_obj.copy()
+    penalty_offset = 0.0
+
+    for rule in hard_constraints:
+        c_type = rule["type"]
+        if c_type == "mutex":
+            # For binary x_i, sum_{i<j in S} x_i x_j = C(sum x_i, 2), which is 0
+            # when at most one variable in S is 1 and >= 1 otherwise.
+            sorted_idx = sorted(rule["indices"])
+            for p_pos in range(len(sorted_idx)):
+                i = sorted_idx[p_pos]
+                for q_pos in range(p_pos + 1, len(sorted_idx)):
+                    j = sorted_idx[q_pos]
+                    q_total[i, j] += penalty_weight
+        elif c_type == "exact_k":
+            # (sum_{i in S} x_i - k)^2 = sum_i (1 - 2k) x_i + 2 sum_{i<j} x_i x_j + k^2
+            sorted_idx = sorted(rule["indices"])
+            k = rule["k"]
+            linear_coeff = penalty_weight * (1.0 - 2.0 * k)
+            for i in sorted_idx:
+                q_total[i, i] += linear_coeff
+            for p_pos in range(len(sorted_idx)):
+                i = sorted_idx[p_pos]
+                for q_pos in range(p_pos + 1, len(sorted_idx)):
+                    j = sorted_idx[q_pos]
+                    q_total[i, j] += 2.0 * penalty_weight
+            penalty_offset += penalty_weight * float(k * k)
+        elif c_type == "requires":
+            # x_a * (1 - x_b) = x_a - x_a x_b, positive iff x_a=1 and x_b=0.
+            a = rule["if_index"]
+            b = rule["then_index"]
+            q_total[a, a] += penalty_weight
+            i, j = (a, b) if a < b else (b, a)
+            q_total[i, j] += -penalty_weight
+
+    return q_obj, q_total, penalty_offset
+
+
+def qubo_to_ising(
+    q_matrix: np.ndarray,
+    qubo_offset: float = 0.0,
+) -> tuple[SparsePauliOp, np.ndarray, dict[tuple[int, int], float], float, bool]:
+    """Convert an upper-triangular QUBO matrix to a Qiskit SparsePauliOp Ising Hamiltonian.
+
+    Substitutes x_i = (1 - z_i) / 2 with z_i in {+1, -1} so that:
+        x^T Q x + qubo_offset = sum_i h_i z_i + sum_{i<j} J_ij z_i z_j + ising_offset.
+
+    Pauli strings follow Qiskit's little-endian convention where qubit i sits at
+    character position (N - 1 - i).
+
+    Returns:
+        Tuple of ``(hamiltonian, h_fields, j_couplings, ising_offset, is_trivial)``.
+    """
+    n = q_matrix.shape[0]
+    h = np.zeros(n, dtype=np.float64)
+    j_couplings: dict[tuple[int, int], float] = {}
+    ising_offset = float(qubo_offset)
+
+    for i in range(n):
+        qii = float(q_matrix[i, i])
+        if qii != 0.0:
+            ising_offset += 0.5 * qii
+            h[i] += -0.5 * qii
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            qij = float(q_matrix[i, j])
+            if qij != 0.0:
+                ising_offset += 0.25 * qij
+                h[i] += -0.25 * qij
+                h[j] += -0.25 * qij
+                j_couplings[(i, j)] = 0.25 * qij
+
+    pauli_terms: list[tuple[str, float]] = []
+    for i in range(n):
+        if abs(h[i]) > 1e-12:
+            chars = ["I"] * n
+            chars[n - 1 - i] = "Z"
+            pauli_terms.append(("".join(chars), float(h[i])))
+
+    for (i, j), coeff in j_couplings.items():
+        if abs(coeff) > 1e-12:
+            chars = ["I"] * n
+            chars[n - 1 - i] = "Z"
+            chars[n - 1 - j] = "Z"
+            pauli_terms.append(("".join(chars), float(coeff)))
+
+    if not pauli_terms:
+        return (
+            SparsePauliOp.from_list([("I" * n, 0.0)]),
+            h,
+            j_couplings,
+            ising_offset,
+            True,
+        )
+
+    return SparsePauliOp.from_list(pauli_terms), h, j_couplings, ising_offset, False
+
+
+def _ising_diagonal(
+    num_vars: int,
+    h_fields: np.ndarray,
+    j_couplings: dict[tuple[int, int], float],
+) -> np.ndarray:
+    """Compute diagonal eigenvalues of the traceless Ising Hamiltonian in Qiskit basis order."""
+    dim = 1 << num_vars
+    basis = np.arange(dim, dtype=np.int64)
+    diag = np.zeros(dim, dtype=np.float64)
+
+    z_cache: dict[int, np.ndarray] = {}
+    for i in range(num_vars):
+        if abs(h_fields[i]) > 1e-12:
+            z_i = 1.0 - 2.0 * ((basis >> i) & 1)
+            z_cache[i] = z_i
+            diag += h_fields[i] * z_i
+
+    for (i, j), coeff in j_couplings.items():
+        if abs(coeff) > 1e-12:
+            if i not in z_cache:
+                z_cache[i] = 1.0 - 2.0 * ((basis >> i) & 1)
+            if j not in z_cache:
+                z_cache[j] = 1.0 - 2.0 * ((basis >> j) & 1)
+            diag += coeff * z_cache[i] * z_cache[j]
+
+    return diag
+
+
+def _extract_param_index(param_name: str) -> int:
+    """Parse integer layer index from a Qiskit Parameter name like 'γ[2]'."""
+    match = re.search(r"\[(\d+)\]", param_name)
+    if match:
+        return int(match.group(1))
+    match_tail = re.search(r"(\d+)$", param_name)
+    return int(match_tail.group(1)) if match_tail else 0
+
+
+def _partition_qaoa_parameters(ansatz: QuantumCircuit) -> tuple[list[Any], list[Any]]:
+    """Split QAOA ansatz parameters into ordered (gamma_params, beta_params)."""
+    gamma_params: list[Any] = []
+    beta_params: list[Any] = []
+    for param in ansatz.parameters:
+        lower = param.name.lower()
+        if "γ" in param.name or "gamma" in lower:
+            gamma_params.append(param)
+        elif "β" in param.name or "beta" in lower:
+            beta_params.append(param)
+        else:
+            raise RuntimeError(f"Unexpected QAOA ansatz parameter name: {param.name!r}")
+
+    gamma_params.sort(key=lambda p: _extract_param_index(p.name))
+    beta_params.sort(key=lambda p: _extract_param_index(p.name))
+    return gamma_params, beta_params
+
+
+def _cvar_energy(
+    probs: np.ndarray,
+    sorted_diag: np.ndarray,
+    sort_order: np.ndarray,
+    alpha: float,
+) -> float:
+    """Compute Conditional Value at Risk (CVaR_alpha) over the lowest energy tail.
+
+    Optimizing the lower ``alpha`` quantile prevents heavy constraint-penalty
+    outliers (P = 50.0) from flattening the feasible-subspace objective gradient
+    (Barkoutsos et al., Quantum 4, 256, 2020).
+    """
+    p_sorted = probs[sort_order]
+    cum_prob = 0.0
+    weighted_sum = 0.0
+    for prob, energy in zip(p_sorted, sorted_diag):
+        if cum_prob >= alpha:
+            break
+        take = min(float(prob), alpha - cum_prob)
+        weighted_sum += take * float(energy)
+        cum_prob += take
+    return float(weighted_sum / alpha)
+
+
+def evaluate_state(
+    bits: list[int],
+    variables: list[str],
+    q_obj: np.ndarray,
+    q_total: np.ndarray,
+    penalty_offset: float,
+    hard_constraints: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Compute exact classical objective score, penalty cost, and constraint checks."""
+    x = np.asarray(bits, dtype=np.float64)
+    objective_score = float(-(x @ q_obj @ x))
+    qubo_energy = float(x @ q_total @ x + penalty_offset)
+    penalty_cost = float(qubo_energy - (-objective_score))
+
+    violated: list[dict[str, Any]] = []
+    for idx, rule in enumerate(hard_constraints):
+        c_type = rule["type"]
+        if c_type == "mutex":
+            active = [i for i in rule["indices"] if bits[i] == 1]
+            if len(active) > 1:
+                violated.append(
+                    {
+                        "constraint_index": idx,
+                        "type": "mutex",
+                        "indices": rule["indices"],
+                        "active_indices": active,
+                        "active_variables": [variables[i] for i in active],
+                    }
+                )
+        elif c_type == "exact_k":
+            active = [i for i in rule["indices"] if bits[i] == 1]
+            if len(active) != rule["k"]:
+                violated.append(
+                    {
+                        "constraint_index": idx,
+                        "type": "exact_k",
+                        "indices": rule["indices"],
+                        "required_k": rule["k"],
+                        "actual_k": len(active),
+                        "active_variables": [variables[i] for i in active],
+                    }
+                )
+        elif c_type == "requires":
+            a = rule["if_index"]
+            b = rule["then_index"]
+            if bits[a] == 1 and bits[b] == 0:
+                violated.append(
+                    {
+                        "constraint_index": idx,
+                        "type": "requires",
+                        "if_index": a,
+                        "then_index": b,
+                        "reason": f"'{variables[a]}' is SELECTED (1) but required '{variables[b]}' is EXCLUDED (0).",
+                    }
+                )
+
+    assignment = {
+        variables[i]: ("SELECTED (1)" if bits[i] == 1 else "EXCLUDED (0)")
+        for i in range(len(variables))
+    }
+    selected = [variables[i] for i, bit in enumerate(bits) if bit == 1]
+    excluded = [variables[i] for i, bit in enumerate(bits) if bit == 0]
+
+    return {
+        "objective_score": _round_clean(objective_score),
+        "qubo_energy": _round_clean(qubo_energy),
+        "penalty_cost": _round_clean(penalty_cost),
+        "constraints_satisfied": len(violated) == 0,
+        "violated_constraints": violated,
+        "assignment": assignment,
+        "selected": selected,
+        "excluded": excluded,
+    }
+
+
+def _run_qaoa(
+    num_vars: int,
+    hamiltonian: SparsePauliOp,
+    h_fields: np.ndarray,
+    j_couplings: dict[tuple[int, int], float],
+    ising_offset: float,
+    is_trivial: bool,
+    shots: int,
+    seed: int,
+) -> tuple[dict[str, int], dict[str, Any]]:
+    """Optimize qaoa_ansatz(reps=3) with COBYLA (CVaR alpha=0.25) and sample shots."""
+    shot_simulator = AerSimulator(seed_simulator=seed)
+
+    if is_trivial:
+        qc = QuantumCircuit(num_vars)
+        qc.h(range(num_vars))
+        qc.measure_all()
+        transpiled = transpile(qc, shot_simulator, optimization_level=1, seed_transpiler=seed)
+        counts = shot_simulator.run(transpiled, shots=shots, seed_simulator=seed).result().get_counts()
+        meta = {
+            "reps": QAOA_REPS,
+            "optimizer": "COBYLA",
+            "maxiter": COBYLA_MAXITER,
+            "objective": "CVaR",
+            "cvar_alpha": CVAR_ALPHA,
+            "converged": True,
+            "optimal_energy": _round_clean(ising_offset),
+            "optimal_cvar_energy": _round_clean(ising_offset),
+            "iterations": 0,
+            "parameters": {"gamma": [0.0] * QAOA_REPS, "beta": [0.0] * QAOA_REPS},
+            "hamiltonian_terms": 0,
+            "hamiltonian_scale": 1.0,
+            "ising_offset": _round_clean(ising_offset),
+            "note": "Zero Hamiltonian detected; sampled uniform superposition.",
+        }
+        return counts, meta
+
+    ansatz = qaoa_ansatz(cost_operator=hamiltonian, reps=QAOA_REPS)
+    gamma_params, beta_params = _partition_qaoa_parameters(ansatz)
+    reps = len(gamma_params)
+
+    # Scale gamma inversely with the Hamiltonian's max coefficient magnitude so
+    # COBYLA optimizes in an O(1) regime even when hard penalties equal 50.0.
+    coeffs = np.abs(np.real(hamiltonian.coeffs))
+    ham_scale = float(np.max(coeffs)) if coeffs.size > 0 else 1.0
+    if ham_scale < 1e-9:
+        ham_scale = 1.0
+
+    # Linear adiabatic-ramp initialization (Zhou et al., PRX 2020):
+    # qaoa_ansatz prepares |+>^N (the ground state of -X) and applies
+    # exp(-i * gamma * H_cost) followed by exp(-i * beta * X), so minimizing
+    # H_cost requires opposite signs (gamma > 0, beta < 0).
+    rng = np.random.default_rng(seed)
+    gamma_init = np.array(
+        [((layer + 1) / reps) * 1.5 for layer in range(reps)], dtype=np.float64
+    )
+    beta_init = np.array(
+        [-(1.0 - (layer + 0.5) / reps) * 0.5 for layer in range(reps)],
+        dtype=np.float64,
+    )
+    if seed != DEFAULT_SEED:
+        gamma_init = np.clip(gamma_init + rng.normal(0.0, 0.08, size=reps), 0.05, math.pi)
+        beta_init = np.clip(
+            beta_init + rng.normal(0.0, 0.08, size=reps), -math.pi / 2.0, -0.05
+        )
+
+    x0 = np.concatenate([gamma_init, beta_init])
+    diag_energies = _ising_diagonal(num_vars, h_fields, j_couplings)
+    sort_order = np.argsort(diag_energies)
+    sorted_diag = diag_energies[sort_order]
+
+    sv_simulator = AerSimulator(method="statevector", seed_simulator=seed)
+    sv_circuit = ansatz.copy()
+    sv_circuit.save_statevector()
+    transpiled_sv = transpile(
+        sv_circuit, sv_simulator, optimization_level=1, seed_transpiler=seed
+    )
+
+    eval_count = 0
+
+    def _state_probs(u: np.ndarray) -> np.ndarray:
+        bind_map = {
+            **{gamma_params[i]: [float(u[i] / ham_scale)] for i in range(reps)},
+            **{beta_params[i]: [float(u[reps + i])] for i in range(reps)},
+        }
+        job = sv_simulator.run(
+            transpiled_sv,
+            parameter_binds=[bind_map],
+            seed_simulator=seed,
+        )
+        sv = np.asarray(job.result().get_statevector(), dtype=np.complex128)
+        return sv.real * sv.real + sv.imag * sv.imag
+
+    def cvar_objective(u: np.ndarray) -> float:
+        nonlocal eval_count
+        eval_count += 1
+        probs = _state_probs(u)
+        return _cvar_energy(probs, sorted_diag, sort_order, CVAR_ALPHA)
+
+    opt_result = minimize(
+        cvar_objective,
+        x0=x0,
+        method="COBYLA",
+        options={"maxiter": COBYLA_MAXITER, "rhobeg": 0.35, "tol": 1e-4},
+    )
+
+    best_u = np.asarray(opt_result.x, dtype=np.float64)
+    final_probs = _state_probs(best_u)
+    expected_energy = float(np.dot(final_probs, diag_energies)) + ising_offset
+    optimal_cvar = float(opt_result.fun) + ising_offset
+
+    optimal_gamma = [float(best_u[i] / ham_scale) for i in range(reps)]
+    optimal_beta = [float(best_u[reps + i]) for i in range(reps)]
+    optimal_bind = {
+        **{gamma_params[i]: optimal_gamma[i] for i in range(reps)},
+        **{beta_params[i]: optimal_beta[i] for i in range(reps)},
+    }
+
+    measured_circuit = ansatz.assign_parameters(optimal_bind)
+    measured_circuit.measure_all()
+    transpiled_measured = transpile(
+        measured_circuit, shot_simulator, optimization_level=1, seed_transpiler=seed
+    )
+    counts = (
+        shot_simulator.run(transpiled_measured, shots=shots, seed_simulator=seed)
+        .result()
+        .get_counts()
+    )
+
+    meta = {
+        "reps": QAOA_REPS,
+        "optimizer": "COBYLA",
+        "maxiter": COBYLA_MAXITER,
+        "objective": "CVaR",
+        "cvar_alpha": CVAR_ALPHA,
+        "converged": bool(opt_result.success),
+        "optimal_energy": _round_clean(expected_energy),
+        "optimal_cvar_energy": _round_clean(optimal_cvar),
+        "iterations": int(eval_count),
+        "parameters": {
+            "gamma": [_round_clean(val) for val in optimal_gamma],
+            "beta": [_round_clean(val) for val in optimal_beta],
+        },
+        "hamiltonian_terms": len(hamiltonian),
+        "hamiltonian_scale": _round_clean(ham_scale),
+        "ising_offset": _round_clean(ising_offset),
+    }
+    return counts, meta
+
+
+@mcp.tool()
+def optimize_decision_space(
+    variables: list[str],
+    linear_weights: list[float],
+    quadratic_interactions: list[tuple[int, int, float]] | None = None,
+    hard_constraints: list[dict[str, Any]] | None = None,
+    shots: int = DEFAULT_SHOTS,
+    seed: int = DEFAULT_SEED,
+) -> dict[str, Any]:
+    """Optimize a binary decision problem using Qiskit QAOA (reps=3) on AerSimulator.
+
+    Args:
+        variables: Up to 14 unique binary decision variable names (0=Excluded, 1=Selected).
+        linear_weights: Standalone value for selecting each variable, each in [-10.0, 10.0].
+        quadratic_interactions: Optional pairwise interactions [idx_a, idx_b, weight]
+            with weight in [-10.0, 10.0] (positive=synergy, negative=conflict).
+        hard_constraints: Optional strict rules penalized with weight=50.0:
+            - {"type": "mutex", "indices": [0, 1, ...]} (at most one is 1)
+            - {"type": "exact_k", "indices": [0, 1, ...], "k": 1} (exactly k are 1)
+            - {"type": "requires", "if_index": 1, "then_index": 0} (if 1 then 0)
+        shots: Measurement shots on the optimized QAOA circuit (default: 4096).
+        seed: Deterministic simulator and initialization seed (default: 42).
+
+    Returns:
+        Structured dict with the top 3 collapsed states (bitstrings in variable
+        order x_0...x_{N-1}, probabilities, exact classical objective scores,
+        constraint satisfaction status, and SELECTED/EXCLUDED mappings), or a
+        structured JSON error dict if inputs are malformed.
+    """
+    try:
+        (
+            clean_vars,
+            clean_linear,
+            clean_quad,
+            clean_constraints,
+            clean_shots,
+            clean_seed,
+        ) = _validate_inputs(
+            variables=variables,
+            linear_weights=linear_weights,
+            quadratic_interactions=quadratic_interactions,
+            hard_constraints=hard_constraints,
+            shots=shots,
+            seed=seed,
+        )
+    except InputValidationError as exc:
+        return {
+            "status": "error",
+            "error_type": "validation_error",
+            "message": exc.message,
+            "field": exc.field,
+            "details": exc.details,
+        }
+
+    try:
+        num_vars = len(clean_vars)
+        q_obj, q_total, penalty_offset = build_qubo(
+            linear_weights=clean_linear,
+            quadratic_interactions=clean_quad,
+            hard_constraints=clean_constraints,
+            penalty_weight=PENALTY_WEIGHT,
+        )
+        hamiltonian, h_fields, j_couplings, ising_offset, is_trivial = qubo_to_ising(
+            q_matrix=q_total,
+            qubo_offset=penalty_offset,
+        )
+        counts, qaoa_meta = _run_qaoa(
+            num_vars=num_vars,
+            hamiltonian=hamiltonian,
+            h_fields=h_fields,
+            j_couplings=j_couplings,
+            ising_offset=ising_offset,
+            is_trivial=is_trivial,
+            shots=clean_shots,
+            seed=clean_seed,
+        )
+    except Exception as exc:
+        logger.exception("QAOA optimization failed")
+        return {
+            "status": "error",
+            "error_type": "solver_error",
+            "message": f"Quantum solver execution failed: {exc}",
+            "field": None,
+            "details": {"exception_type": type(exc).__name__},
+        }
+
+    # Qiskit counts keys are little-endian (rightmost char is qubit 0).
+    # Reverse to variable order x_0 x_1 ... x_{N-1} for unambiguous reporting.
+    ranked = sorted(
+        counts.items(),
+        key=lambda item: (-item[1], item[0][::-1]),
+    )[:TOP_K_STATES]
+
+    top_states: list[dict[str, Any]] = []
+    for rank, (qiskit_bitstring, count) in enumerate(ranked, start=1):
+        clean_qiskit = qiskit_bitstring.replace(" ", "")
+        var_bitstring = clean_qiskit[::-1]
+        bits = [int(ch) for ch in var_bitstring]
+        eval_info = evaluate_state(
+            bits=bits,
+            variables=clean_vars,
+            q_obj=q_obj,
+            q_total=q_total,
+            penalty_offset=penalty_offset,
+            hard_constraints=clean_constraints,
+        )
+        top_states.append(
+            {
+                "rank": rank,
+                "bitstring": var_bitstring,
+                "qiskit_bitstring": clean_qiskit,
+                "probability": round(count / clean_shots, 6),
+                "counts": int(count),
+                **eval_info,
+            }
+        )
+
+    return {
+        "status": "ok",
+        "num_variables": num_vars,
+        "num_states": 1 << num_vars,
+        "shots": clean_shots,
+        "seed": clean_seed,
+        "penalty_weight": PENALTY_WEIGHT,
+        "constraints_count": len(clean_constraints),
+        "qaoa": qaoa_meta,
+        "top_states": top_states,
+    }
+
+
+if __name__ == "__main__":
+    mcp.run()

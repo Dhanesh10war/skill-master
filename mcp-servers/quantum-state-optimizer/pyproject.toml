@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=75.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quantum-state-optimizer"
+version = "1.0.0"
+description = "Exact HiGHS MILP binary decision optimizer and sensitivity analyzer MCP server (with optional simulated QAOA)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+  # Pinned to mcp<2 because mcp 2.x removed mcp.server.fastmcp.FastMCP.
+  "mcp>=1.0.0,<2.0.0",
+  "scipy>=1.14.0,<2.0.0",
+  "numpy>=2.0.0,<3.0.0",
+]
+
+[project.optional-dependencies]
+qaoa = [
+  "qiskit>=2.1.0,<3.0.0",
+  "qiskit-aer>=0.17.0,<1.0.0",
+]
+dev = [
+  "pytest>=8.0.0,<10.0.0",
+]
+
+[project.scripts]
+quantum-state-optimizer = "server:main"
+
+[tool.setuptools]
+py-modules = ["server"]
+
+[tool.pytest.ini_options]
+testpaths = ["."]

@@ -1,0 +1,462 @@
+{
+  "solver": {
+    "summary": {
+      "total_problems": 30,
+      "solved_count": 12,
+      "unsolved_count": 18,
+      "capacity_max_solved": 14,
+      "median_time_n14_ms": 2387.794,
+      "median_time_all_solved_ms": 1269.255,
+      "constraint_violation_problems": 0,
+      "exact_optima_count": 4,
+      "median_optimality_gap_pct": 9.2041,
+      "mean_optimality_gap_pct": 16.9777,
+      "max_optimality_gap_pct": 47.5067,
+      "solvers_used": [
+        "qaoa"
+      ]
+    },
+    "problems": [
+      {
+        "id": "arch_06",
+        "num_variables": 6,
+        "domain": "architecture",
+        "status": "ok",
+        "solve_time_ms": 857.972,
+        "all_times_ms": [
+          857.972
+        ],
+        "solver_used": "qaoa",
+        "returned_score": 10.25,
+        "verified_optimal_score": 10.25,
+        "is_exact_optimum": true,
+        "optimality_gap_pct": 0.0,
+        "constraint_violations": 0,
+        "violation_details": [],
+        "top_probability": 0.156982
+      },
+      {
+        "id": "logic_06",
+        "num_variables": 6,
+        "domain": "logic",
+        "status": "ok",
+        "solve_time_ms": 759.87,
+        "all_times_ms": [
+          759.87
+        ],
+        "solver_used": "qaoa",
+        "returned_score": 9.5,
+        "verified_optimal_score": 9.5,
+        "is_exact_optimum": true,
+        "optimality_gap_pct": 0.0,
+        "constraint_violations": 0,
+        "violation_details": [],
+        "top_probability": 0.129883
+      },
+      {
+        "id": "strategy_08",
+        "num_variables": 8,
+        "domain": "strategy",
+        "status": "ok",
+        "solve_time_ms": 1170.391,
+        "all_times_ms": [
+          1170.391
+        ],
+        "solver_used": "qaoa",
+        "returned_score": 4.6,
+        "verified_optimal_score": 8.21,
+        "is_exact_optimum": false,
+        "optimality_gap_pct": 43.9708,
+        "constraint_violations": 0,
+        "violation_details": [],
+        "top_probability": 0.031494
+      },
+      {
+        "id": "maxcut_08",
+        "num_variables": 8,
+        "domain": "logic",
+        "status": "ok",
+        "solve_time_ms": 923.95,
+        "all_times_ms": [
+          923.95
+        ],
+        "solver_used": "qaoa",
+        "returned_score": 14.51,
+        "verified_optimal_score": 14.51,
+        "is_exact_optimum": true,
+        "optimality_gap_pct": 0.0,
+        "constraint_violations": 0,
+        "violation_details": [],
+        "top_probability": 0.026855
+      },
+      {
+        "id": "arch_10",
+        "num_variables": 10,
+        "domain": "architecture",
+        "status": "ok",
+        "solve_time_ms": 1057.838,
+        "all_times_ms": [
+          1057.838
+        ],
+        "solver_used": "qaoa",
+        "returned_score": 17.0,
+        "verified_optimal_score": 17.88,
+        "is_exact_optimum": false,
+        "optimality_gap_pct": 4.9217,
+        "constraint_violations": 0,
+        "violation_details": [],
+        "top_probability": 0.015625
+      },
+      {
+        "id": "debug_10",
+        "num_variables": 10,
+        "domain": "debugging",
+        "status": "ok",
+        "solve_time_ms": 1151.212,
+        "all_times_ms": [
+          1151.212
+        ],
+        "solver_used": "qaoa",
+        "returned_score": 12.11,
+        "verified_optimal_score": 12.11,
+        "is_exact_optimum": true,
+        "optimality_gap_pct": 0.0,
+        "constraint_violations": 0,
+        "violation_details": [],
+        "top_probability": 0.096924
+      },
+      {
+        "id": "strategy_12",
+        "num_variables": 12,
+        "domain": "strategy",
+        "status": "ok",
+        "solve_time_ms": 2285.997,
+        "all_times_ms": [
+          2285.997
+        ],
+        "solver_used": "qaoa",
+        "returned_score": 8.42,
+        "verified_optimal_score": 15.59,
+        "is_exact_optimum": false,
+        "optimality_gap_pct": 45.991,
+        "constraint_violations": 0,
+        "violation_details": [],
+        "top_probability": 0.003906
+      },
+      {
+        "id": "maxcut_12",
+        "num_variables": 12,
+        "domain": "logic",
+        "status": "ok",
+        "solve_time_ms": 1368.12,
+        "all_times_ms": [
+          1368.12
+        ],
+        "solver_used": "qaoa",
+        "returned_score": 18.09,
+        "verified_optimal_score": 20.91,
+        "is_exact_optimum": false,
+        "optimality_gap_pct": 13.4864,
+        "constraint_violations": 0,
+        "violation_details": [],
+        "top_probability": 0.003906
+      },
+      {
+        "id": "arch_14",
+        "num_variables": 14,
+        "domain": "architecture",
+        "status": "ok",
+        "solve_time_ms": 2502.657,
+        "all_times_ms": [
+          2502.657,
+          2645.543,
+          2392.868
+        ],
+        "solver_used": "qaoa",
+        "returned_score": 9.79,
+        "verified_optimal_score": 18.65,
+        "is_exact_optimum": false,
+        "optimality_gap_pct": 47.5067,
+        "constraint_violations": 0,
+        "violation_details": [],
+        "top_probability": 0.008301
+      },
+      {
+        "id": "maxcut_14",
+        "num_variables": 14,
+        "domain": "logic",
+        "status": "ok",
+        "solve_time_ms": 2272.932,
+        "all_times_ms": [
+          2362.438,
+          2272.932,
+          2238.595
+        ],
+        "solver_used": "qaoa",
+        "returned_score": 25.31,
+        "verified_optimal_score": 26.07,
+        "is_exact_optimum": false,
+        "optimality_gap_pct": 2.9152,
+        "constraint_violations": 0,
+        "violation_details": [],
+        "top_probability": 0.001953
+      },
+      {
+        "id": "strategy_14",
+        "num_variables": 14,
+        "domain": "strategy",
+        "status": "ok",
+        "solve_time_ms": 4927.732,
+        "all_times_ms": [
+          4927.732,
+          5071.479,
+          4927.014
+        ],
+        "solver_used": "qaoa",
+        "returned_score": 14.97,
+        "verified_optimal_score": 20.64,
+        "is_exact_optimum": false,
+        "optimality_gap_pct": 27.4709,
+        "constraint_violations": 0,
+        "violation_details": [],
+        "top_probability": 0.002197
+      },
+      {
+        "id": "debug_14",
+        "num_variables": 14,
+        "domain": "debugging",
+        "status": "ok",
+        "solve_time_ms": 2124.168,
+        "all_times_ms": [
+          2124.168,
+          2163.602,
+          2077.501
+        ],
+        "solver_used": "qaoa",
+        "returned_score": 15.92,
+        "verified_optimal_score": 19.29,
+        "is_exact_optimum": false,
+        "optimality_gap_pct": 17.4702,
+        "constraint_violations": 0,
+        "violation_details": [],
+        "top_probability": 0.022217
+      },
+      {
+        "id": "arch_20",
+        "num_variables": 20,
+        "domain": "architecture",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (20) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.018,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "maxcut_20",
+        "num_variables": 20,
+        "domain": "logic",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (20) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.005,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "strategy_30",
+        "num_variables": 30,
+        "domain": "strategy",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (30) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.003,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "arch_30",
+        "num_variables": 30,
+        "domain": "architecture",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (30) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.002,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "maxcut_40",
+        "num_variables": 40,
+        "domain": "logic",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (40) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.003,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "debug_40",
+        "num_variables": 40,
+        "domain": "debugging",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (40) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.003,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "arch_50",
+        "num_variables": 50,
+        "domain": "architecture",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (50) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.002,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "strategy_50",
+        "num_variables": 50,
+        "domain": "strategy",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (50) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.003,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "arch_60",
+        "num_variables": 60,
+        "domain": "architecture",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (60) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.002,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "maxcut_80",
+        "num_variables": 80,
+        "domain": "logic",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (80) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.002,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "arch_80",
+        "num_variables": 80,
+        "domain": "architecture",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (80) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.002,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "strategy_100",
+        "num_variables": 100,
+        "domain": "strategy",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (100) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.003,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "debug_100",
+        "num_variables": 100,
+        "domain": "debugging",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (100) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.003,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "arch_120",
+        "num_variables": 120,
+        "domain": "architecture",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (120) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.003,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "maxcut_120",
+        "num_variables": 120,
+        "domain": "logic",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (120) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.003,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "arch_140",
+        "num_variables": 140,
+        "domain": "architecture",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (140) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.003,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "maxcut_140",
+        "num_variables": 140,
+        "domain": "logic",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (140) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.003,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      },
+      {
+        "id": "strategy_150",
+        "num_variables": 150,
+        "domain": "strategy",
+        "status": "error",
+        "error_type": "validation_error",
+        "error_message": "Number of variables (150) exceeds the 14-qubit ceiling.",
+        "solve_time_ms": 0.003,
+        "solver_used": "none",
+        "optimality_gap_pct": null,
+        "constraint_violations": null
+      }
+    ]
+  }
+}

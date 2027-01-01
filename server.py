@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 import time
 from typing import Any
@@ -19,6 +20,7 @@ from mcp.server.fastmcp import FastMCP
 from qiskit import QuantumCircuit, transpile
 from qiskit.circuit.library import qaoa_ansatz
 from qiskit.quantum_info import SparsePauliOp
+from qiskit.transpiler.preset_passmanagers import generate_preset_pass_manager
 from qiskit_aer import AerSimulator
 from scipy import sparse
 from scipy.optimize import Bounds, LinearConstraint, milp, minimize
@@ -30,7 +32,8 @@ logging.getLogger("qiskit_aer").setLevel(logging.WARNING)
 
 MAX_QAOA_QUBITS = 14
 MAX_QUBITS = 500
-VALID_SOLVERS = {"auto", "qaoa", "milp"}
+VALID_SOLVERS = {"auto", "qaoa", "milp", "qaoa_hardware"}
+MAX_QAOA_REPS = 5
 WEIGHT_MIN = -10.0
 WEIGHT_MAX = 10.0
 PENALTY_WEIGHT = 50.0
@@ -660,7 +663,7 @@ def _evolve_qaoa_statevector(
     return psi
 
 
-def _run_qaoa(
+def _optimize_qaoa_sim(
     num_vars: int,
     hamiltonian: SparsePauliOp,
     h_fields: np.ndarray,
@@ -669,8 +672,9 @@ def _run_qaoa(
     is_trivial: bool,
     shots: int,
     seed: int,
-) -> tuple[dict[str, int], dict[str, Any]]:
-    """Optimize qaoa_ansatz(reps=3) with COBYLA (CVaR alpha=0.25) and sample shots."""
+    reps: int = QAOA_REPS,
+) -> tuple[dict[str, int], dict[str, Any], np.ndarray, list[float], list[float]]:
+    """Optimize QAOA angles locally and return counts, meta, exact probs, and angles."""
     rng = np.random.default_rng(seed)
 
     if is_trivial:
@@ -682,8 +686,9 @@ def _run_qaoa(
             for idx, cnt in enumerate(sample_counts)
             if cnt > 0
         }
+        zeros = [0.0] * reps
         meta = {
-            "reps": QAOA_REPS,
+            "reps": reps,
             "optimizer": "COBYLA",
             "maxiter": COBYLA_MAXITER,
             "objective": "CVaR",
@@ -693,15 +698,13 @@ def _run_qaoa(
             "optimal_energy": _round_clean(ising_offset),
             "optimal_cvar_energy": _round_clean(ising_offset),
             "iterations": 0,
-            "parameters": {"gamma": [0.0] * QAOA_REPS, "beta": [0.0] * QAOA_REPS},
+            "parameters": {"gamma": zeros, "beta": zeros},
             "hamiltonian_terms": 0,
             "hamiltonian_scale": 1.0,
             "ising_offset": _round_clean(ising_offset),
             "note": "Zero Hamiltonian detected; sampled uniform superposition.",
         }
-        return counts, meta
-
-    reps = QAOA_REPS
+        return counts, meta, probs, zeros, zeros
 
     # Scale gamma inversely with the Hamiltonian's max coefficient magnitude so
     # COBYLA optimizes in an O(1) regime even when hard penalties equal 50.0.
@@ -773,7 +776,7 @@ def _run_qaoa(
     }
 
     meta = {
-        "reps": QAOA_REPS,
+        "reps": reps,
         "optimizer": "COBYLA",
         "maxiter": COBYLA_MAXITER,
         "objective": "CVaR",
@@ -791,7 +794,222 @@ def _run_qaoa(
         "hamiltonian_scale": _round_clean(ham_scale),
         "ising_offset": _round_clean(ising_offset),
     }
+    return counts, meta, final_probs, optimal_gamma, optimal_beta
+
+
+def _run_qaoa(
+    num_vars: int,
+    hamiltonian: SparsePauliOp,
+    h_fields: np.ndarray,
+    j_couplings: dict[tuple[int, int], float],
+    ising_offset: float,
+    is_trivial: bool,
+    shots: int,
+    seed: int,
+    reps: int = QAOA_REPS,
+) -> tuple[dict[str, int], dict[str, Any]]:
+    """Optimize QAOA with COBYLA (CVaR alpha=0.25) and sample shots."""
+    counts, meta, _, _, _ = _optimize_qaoa_sim(
+        num_vars=num_vars,
+        hamiltonian=hamiltonian,
+        h_fields=h_fields,
+        j_couplings=j_couplings,
+        ising_offset=ising_offset,
+        is_trivial=is_trivial,
+        shots=shots,
+        seed=seed,
+        reps=reps,
+    )
     return counts, meta
+
+
+def _load_ibm_credentials() -> tuple[str, str | None, str]:
+    """Read IBM Quantum credentials strictly from environment variables."""
+    token = (
+        os.environ.get("IBM_QUANTUM_TOKEN", "").strip()
+        or os.environ.get("QISKIT_IBM_TOKEN", "").strip()
+    )
+    if not token:
+        raise InputValidationError(
+            "IBM Quantum token not found. Set IBM_QUANTUM_TOKEN (or QISKIT_IBM_TOKEN) "
+            "in the environment before using solver='qaoa_hardware'.",
+            field="solver",
+            details={"expected_env_vars": ["IBM_QUANTUM_TOKEN", "QISKIT_IBM_TOKEN"]},
+        )
+    instance = (
+        os.environ.get("IBM_QUANTUM_INSTANCE", "").strip()
+        or os.environ.get("QISKIT_IBM_INSTANCE", "").strip()
+        or None
+    )
+    channel = (
+        os.environ.get("IBM_QUANTUM_CHANNEL", "").strip()
+        or os.environ.get("QISKIT_IBM_CHANNEL", "").strip()
+        or "ibm_quantum_platform"
+    )
+    return token, instance, channel
+
+
+def _build_qaoa_circuit(
+    hamiltonian: SparsePauliOp,
+    reps: int,
+    optimal_gamma: list[float],
+    optimal_beta: list[float],
+) -> QuantumCircuit:
+    """Build and bind the final measured QAOA circuit for hardware execution."""
+    ansatz = qaoa_ansatz(cost_operator=hamiltonian, reps=reps)
+    gamma_params, beta_params = _partition_qaoa_parameters(ansatz)
+    optimal_bind = {
+        **{gamma_params[i]: float(optimal_gamma[i]) for i in range(reps)},
+        **{beta_params[i]: float(optimal_beta[i]) for i in range(reps)},
+    }
+    circuit = ansatz.assign_parameters(optimal_bind)
+    circuit.measure_all()
+    return circuit
+
+
+def _compute_optimal_mask(
+    num_vars: int,
+    q_obj: np.ndarray,
+    hard_constraints: list[dict[str, Any]],
+    milp_optimal_score: float,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """Compute boolean masks for all feasible and globally optimal basis states."""
+    dim = 1 << num_vars
+    basis = np.arange(dim, dtype=np.int64)
+    x_mat = (
+        (basis[:, None] >> np.arange(num_vars, dtype=np.int64)) & 1
+    ).astype(np.float64)
+    obj_scores = -((x_mat @ q_obj) * x_mat).sum(axis=1)
+
+    feasible = np.ones(dim, dtype=bool)
+    for rule in hard_constraints:
+        c_type = rule["type"]
+        if c_type == "mutex":
+            feasible &= x_mat[:, rule["indices"]].sum(axis=1) <= 1.0 + 1e-9
+        elif c_type == "exact_k":
+            feasible &= np.abs(x_mat[:, rule["indices"]].sum(axis=1) - rule["k"]) <= 1e-9
+        elif c_type == "requires":
+            a = rule["if_index"]
+            b = rule["then_index"]
+            feasible &= ~((x_mat[:, a] > 0.5) & (x_mat[:, b] < 0.5))
+
+    opt_mask = feasible & (np.abs(obj_scores - milp_optimal_score) <= 1e-6)
+    return feasible, opt_mask, int(opt_mask.sum())
+
+
+def _counts_optimal_probability(counts: dict[str, int], opt_mask: np.ndarray) -> float:
+    """Fraction of measured shots landing on a feasible globally optimal state."""
+    total = sum(int(v) for v in counts.values())
+    if total == 0:
+        return 0.0
+    hits = 0
+    for q_bitstring, cnt in counts.items():
+        clean = q_bitstring.replace(" ", "")
+        basis_idx = int(clean, 2)
+        if basis_idx < opt_mask.shape[0] and opt_mask[basis_idx]:
+            hits += int(cnt)
+    return float(hits / total)
+
+
+def _rank_sampled_counts(
+    counts: dict[str, int],
+    clean_vars: list[str],
+    q_obj: np.ndarray,
+    q_total: np.ndarray,
+    penalty_offset: float,
+    clean_constraints: list[dict[str, Any]],
+    total_shots: int,
+) -> list[dict[str, Any]]:
+    """Rank ALL sampled Qiskit little-endian counts by validity then objective score."""
+    num_vars = len(clean_vars)
+    q_items = list(counts.items())
+    q_keys = [k.replace(" ", "") for k, _ in q_items]
+    cnt_arr = np.array([int(c) for _, c in q_items], dtype=np.int64)
+    basis_idx = np.array([int(k, 2) for k in q_keys], dtype=np.int64)
+    x_mat = (
+        (basis_idx[:, None] >> np.arange(num_vars, dtype=np.int64)) & 1
+    ).astype(np.float64)
+    obj_scores = -((x_mat @ q_obj) * x_mat).sum(axis=1)
+
+    valid_mask = np.ones(len(q_items), dtype=bool)
+    for rule in clean_constraints:
+        c_type = rule["type"]
+        if c_type == "mutex":
+            valid_mask &= x_mat[:, rule["indices"]].sum(axis=1) <= 1.0 + 1e-9
+        elif c_type == "exact_k":
+            valid_mask &= np.abs(x_mat[:, rule["indices"]].sum(axis=1) - rule["k"]) <= 1e-9
+        elif c_type == "requires":
+            a = rule["if_index"]
+            b = rule["then_index"]
+            valid_mask &= ~((x_mat[:, a] > 0.5) & (x_mat[:, b] < 0.5))
+
+    order = sorted(
+        range(len(q_items)),
+        key=lambda idx: (
+            not bool(valid_mask[idx]),
+            -_round_clean(float(obj_scores[idx])),
+            -int(cnt_arr[idx]),
+            q_keys[idx][::-1],
+        ),
+    )[:TOP_K_STATES]
+
+    top_states: list[dict[str, Any]] = []
+    for rank, idx in enumerate(order, start=1):
+        clean_qiskit = q_keys[idx]
+        var_bitstring = clean_qiskit[::-1]
+        count = int(cnt_arr[idx])
+        bits = [int(ch) for ch in var_bitstring]
+        eval_info = evaluate_state(
+            bits=bits,
+            variables=clean_vars,
+            q_obj=q_obj,
+            q_total=q_total,
+            penalty_offset=penalty_offset,
+            hard_constraints=clean_constraints,
+        )
+        top_states.append(
+            {
+                "rank": rank,
+                "bitstring": var_bitstring,
+                "qiskit_bitstring": clean_qiskit,
+                "probability": round(count / max(total_shots, 1), 6),
+                "counts": count,
+                **eval_info,
+            }
+        )
+    return top_states
+
+
+def _circuit_metrics(circuit: QuantumCircuit) -> dict[str, Any]:
+    """Count exact circuit depth, 2-qubit gates, 1-qubit gates, and op histogram."""
+    two_q = 0
+    one_q = 0
+    for inst in circuit.data:
+        nq = inst.operation.num_qubits
+        name = inst.operation.name
+        if nq == 2:
+            two_q += 1
+        elif nq == 1 and name not in ("measure", "barrier"):
+            one_q += 1
+    op_counts = {str(k): int(v) for k, v in sorted(circuit.count_ops().items())}
+    return {
+        "depth": int(circuit.depth()),
+        "two_qubit_gate_count": two_q,
+        "one_qubit_gate_count": one_q,
+        "op_counts": op_counts,
+    }
+
+
+def _extract_sampler_counts(pub_result: Any) -> dict[str, int]:
+    """Extract classical counts dict from a SamplerV2 pub result."""
+    data_bin = pub_result.data
+    if hasattr(data_bin, "meas"):
+        return dict(data_bin.meas.get_counts())
+    for key in data_bin.keys():
+        reg = getattr(data_bin, key)
+        if hasattr(reg, "get_counts"):
+            return dict(reg.get_counts())
+    raise RuntimeError("Could not locate measurement counts register in SamplerV2 result.")
 
 
 def _build_milp_model(
@@ -1102,16 +1320,23 @@ def optimize_decision_space(
     solver: str = "auto",
     sensitivity_runs: int = DEFAULT_SENSITIVITY_RUNS,
     sensitivity_time_limit_s: float = DEFAULT_SENSITIVITY_TIME_LIMIT_S,
+    qaoa_reps: int = QAOA_REPS,
+    hardware_backend: str | None = None,
+    hardware_dry_run: bool = True,
 ) -> dict[str, Any]:
-    """Optimize a binary decision problem via exact HiGHS MILP (default) or simulated QAOA.
+    """Optimize a binary decision problem via exact HiGHS MILP (default) or QAOA.
 
     Default ``solver="auto"`` always runs ``milp_exact`` (up to 500 variables).
     ``solver="qaoa"`` runs a classical NumPy statevector simulation of QAOA
-    (reps=3, up to 14 variables), which offers no advantage over MILP.
+    (up to 14 variables), which offers no advantage over MILP.
+    ``solver="qaoa_hardware"`` is opt-in: optimizes angles in the simulator,
+    transpiles only the final circuit for an IBM Quantum backend (token read
+    from ``IBM_QUANTUM_TOKEN`` or ``QISKIT_IBM_TOKEN`` env var), and returns
+    dry-run circuit metrics when ``hardware_dry_run=True`` (the default).
 
     Args:
         variables: Up to 500 unique binary decision variable names (0=Excluded, 1=Selected).
-            MILP supports up to 500 variables; ``solver="qaoa"`` supports up to 14.
+            MILP supports up to 500 variables; ``qaoa`` / ``qaoa_hardware`` support up to 14.
         linear_weights: Standalone value for selecting each variable, each in [-10.0, 10.0].
         quadratic_interactions: Optional pairwise interactions [idx_a, idx_b, weight]
             with weight in [-10.0, 10.0] (positive=synergy, negative=conflict).
@@ -1119,9 +1344,9 @@ def optimize_decision_space(
             - {"type": "mutex", "indices": [0, 1, ...]} (at most one is 1)
             - {"type": "exact_k", "indices": [0, 1, ...], "k": 1} (exactly k are 1)
             - {"type": "requires", "if_index": 1, "then_index": 0} (if 1 then 0)
-        shots: Measurement shots for ``solver="qaoa"`` (default: 4096; unused for MILP).
+        shots: Measurement shots for ``qaoa`` / ``qaoa_hardware`` (default: 4096).
         seed: Deterministic seed for QAOA sampling and sensitivity perturbations (default: 42).
-        solver: "auto" (always uses ``milp_exact``), "milp", or "qaoa" (N <= 14 only).
+        solver: "auto" (always ``milp_exact``), "milp", "qaoa", or "qaoa_hardware".
         sensitivity_runs: Seeded MILP re-solves (0..1000) varying each nonzero linear
             and quadratic weight independently by up to +/-25% while keeping hard
             constraints fixed (default: 0; pass 200 for architecture, strategy, and
@@ -1129,12 +1354,14 @@ def optimize_decision_space(
             node (linear) and edge (quadratic) terms independently, so its results
             are not meaningful for Max-Cut.
         sensitivity_time_limit_s: Wall-clock time limit in seconds for sensitivity runs (default: 10.0).
+        qaoa_reps: Number of QAOA layers for ``qaoa`` / ``qaoa_hardware`` (1..5, default: 3).
+        hardware_backend: Optional IBM backend name (default: least-busy real backend).
+        hardware_dry_run: When True (default), transpile and report backend/depth/2q-gates
+            without submitting a QPU job. Set False only after reviewing the circuit.
 
     Returns:
-        Structured dict naming the solver actually executed ("milp_exact" or "qaoa")
-        with top states ranked by constraint validity then exact objective score,
-        plus optional MILP sensitivity analysis leading with ``firm_variables``
-        (>=80% match) and ``uncertain_variables`` (<80% match), or a JSON error.
+        Structured dict naming the solver actually executed ("milp_exact", "qaoa",
+        "qaoa_hardware_dry_run", or "qaoa_hardware"), or a structured JSON error.
     """
     if not isinstance(solver, str) or solver not in VALID_SOLVERS:
         return {
@@ -1143,6 +1370,38 @@ def optimize_decision_space(
             "message": f"Invalid solver {solver!r}. Allowed values: {sorted(VALID_SOLVERS)}.",
             "field": "solver",
             "details": {"value": repr(solver), "allowed": sorted(VALID_SOLVERS)},
+        }
+
+    if not _is_strict_int(qaoa_reps) or qaoa_reps < 1 or qaoa_reps > MAX_QAOA_REPS:
+        return {
+            "status": "error",
+            "error_type": "validation_error",
+            "message": (
+                f"'qaoa_reps' must be an integer between 1 and {MAX_QAOA_REPS}, "
+                f"got {qaoa_reps!r}."
+            ),
+            "field": "qaoa_reps",
+            "details": {"value": repr(qaoa_reps), "bounds": [1, MAX_QAOA_REPS]},
+        }
+
+    if not isinstance(hardware_dry_run, bool):
+        return {
+            "status": "error",
+            "error_type": "validation_error",
+            "message": f"'hardware_dry_run' must be a boolean, got {hardware_dry_run!r}.",
+            "field": "hardware_dry_run",
+            "details": {"value": repr(hardware_dry_run)},
+        }
+
+    if hardware_backend is not None and (
+        not isinstance(hardware_backend, str) or not hardware_backend.strip()
+    ):
+        return {
+            "status": "error",
+            "error_type": "validation_error",
+            "message": "'hardware_backend' must be a non-empty backend name or None.",
+            "field": "hardware_backend",
+            "details": {"value": repr(hardware_backend)},
         }
 
     if (
@@ -1199,19 +1458,19 @@ def optimize_decision_space(
         }
 
     num_vars = len(clean_vars)
-    if solver == "qaoa" and num_vars > MAX_QAOA_QUBITS:
+    if solver in ("qaoa", "qaoa_hardware") and num_vars > MAX_QAOA_QUBITS:
         return {
             "status": "error",
             "error_type": "validation_error",
             "message": (
                 f"Number of variables ({num_vars}) exceeds the {MAX_QAOA_QUBITS}-qubit "
-                "ceiling for solver='qaoa'. Use solver='milp' or solver='auto'."
+                f"ceiling for solver='{solver}'. Use solver='milp' or solver='auto'."
             ),
             "field": "variables",
             "details": {"num_variables": num_vars, "max_qaoa_qubits": MAX_QAOA_QUBITS},
         }
 
-    chosen_solver = "qaoa" if solver == "qaoa" else "milp_exact"
+    chosen_solver = solver if solver in ("qaoa", "qaoa_hardware") else "milp_exact"
 
     q_obj, q_total, penalty_offset = build_qubo(
         linear_weights=clean_linear,
@@ -1290,6 +1549,223 @@ def optimize_decision_space(
             "sensitivity": sensitivity_info,
         }
 
+    if chosen_solver == "qaoa_hardware":
+        try:
+            token, instance, channel = _load_ibm_credentials()
+        except InputValidationError as exc:
+            return {
+                "status": "error",
+                "error_type": "validation_error",
+                "message": exc.message,
+                "field": exc.field,
+                "details": exc.details,
+            }
+
+        try:
+            # 1. Compute exact MILP optimum first so we never spend QPU time on infeasible inputs.
+            milp_bits, milp_meta = _solve_exact_milp(
+                num_vars=num_vars,
+                linear_weights=clean_linear,
+                quadratic_interactions=clean_quad,
+                hard_constraints=clean_constraints,
+            )
+            milp_eval = evaluate_state(
+                bits=milp_bits,
+                variables=clean_vars,
+                q_obj=q_obj,
+                q_total=q_total,
+                penalty_offset=penalty_offset,
+                hard_constraints=clean_constraints,
+            )
+            milp_score = float(milp_eval["objective_score"])
+
+            # 2. Optimize QAOA angles locally on the NumPy statevector simulator.
+            hamiltonian, h_fields, j_couplings, ising_offset, is_trivial = qubo_to_ising(
+                q_matrix=q_total,
+                qubo_offset=penalty_offset,
+            )
+            sim_counts, qaoa_meta, sim_probs, opt_gamma, opt_beta = _optimize_qaoa_sim(
+                num_vars=num_vars,
+                hamiltonian=hamiltonian,
+                h_fields=h_fields,
+                j_couplings=j_couplings,
+                ising_offset=ising_offset,
+                is_trivial=is_trivial,
+                shots=clean_shots,
+                seed=clean_seed,
+                reps=qaoa_reps,
+            )
+            _, opt_mask, num_opt_states = _compute_optimal_mask(
+                num_vars=num_vars,
+                q_obj=q_obj,
+                hard_constraints=clean_constraints,
+                milp_optimal_score=milp_score,
+            )
+            prob_random = num_opt_states / float(1 << num_vars)
+            prob_sim_exact = float(sim_probs[opt_mask].sum())
+            prob_sim_sampled = _counts_optimal_probability(sim_counts, opt_mask)
+            sim_top_states = _rank_sampled_counts(
+                counts=sim_counts,
+                clean_vars=clean_vars,
+                q_obj=q_obj,
+                q_total=q_total,
+                penalty_offset=penalty_offset,
+                clean_constraints=clean_constraints,
+                total_shots=clean_shots,
+            )
+            sim_matches_milp = bool(
+                sim_top_states[0]["constraints_satisfied"]
+                and abs(sim_top_states[0]["objective_score"] - milp_score) <= 1e-6
+            )
+
+            # 3. Build only the final bound circuit and transpile for the real IBM backend.
+            final_circuit = _build_qaoa_circuit(
+                hamiltonian=hamiltonian,
+                reps=qaoa_reps,
+                optimal_gamma=opt_gamma,
+                optimal_beta=opt_beta,
+            )
+            logical_metrics = _circuit_metrics(final_circuit.decompose())
+
+            from qiskit_ibm_runtime import QiskitRuntimeService, SamplerV2
+
+            service = QiskitRuntimeService(
+                channel=channel,
+                token=token,
+                instance=instance,
+            )
+            backend = (
+                service.backend(hardware_backend.strip())
+                if hardware_backend is not None
+                else service.least_busy(
+                    operational=True, simulator=False, min_num_qubits=num_vars
+                )
+            )
+            pm = generate_preset_pass_manager(optimization_level=3, backend=backend)
+            isa_circuit = pm.run(final_circuit)
+            isa_metrics = _circuit_metrics(isa_circuit)
+            status_obj = backend.status()
+            hw_info: dict[str, Any] = {
+                "backend": backend.name,
+                "backend_num_qubits": int(backend.num_qubits),
+                "pending_jobs": getattr(status_obj, "pending_jobs", None),
+                "channel": channel,
+                "transpile_optimization_level": 3,
+                "logical_depth": logical_metrics["depth"],
+                "logical_two_qubit_gates": logical_metrics["two_qubit_gate_count"],
+                "isa_depth": isa_metrics["depth"],
+                "two_qubit_gate_count": isa_metrics["two_qubit_gate_count"],
+                "one_qubit_gate_count": isa_metrics["one_qubit_gate_count"],
+                "op_counts": isa_metrics["op_counts"],
+                "submitted": False,
+                "job_id": None,
+            }
+
+            comparison: dict[str, Any] = {
+                "milp_optimal_score": _round_clean(milp_score),
+                "milp_optimal_bitstring": "".join(str(b) for b in milp_bits),
+                "milp_selected": milp_eval["selected"],
+                "num_optimal_states": num_opt_states,
+                "total_states": 1 << num_vars,
+                "optimal_prob_random": _round_clean(prob_random),
+                "optimal_prob_simulator_exact": _round_clean(prob_sim_exact),
+                "optimal_prob_simulator_sampled": _round_clean(prob_sim_sampled),
+                "optimal_prob_hardware": None,
+                "simulator_vs_random": _round_clean(prob_sim_exact / prob_random)
+                if prob_random > 0.0
+                else None,
+                "hardware_vs_random": None,
+                "simulator_top_score": sim_top_states[0]["objective_score"],
+                "simulator_matches_milp": sim_matches_milp,
+                "hardware_top_score": None,
+                "hardware_matches_milp": None,
+            }
+
+            if hardware_dry_run:
+                return {
+                    "status": "ok",
+                    "solver": "qaoa_hardware_dry_run",
+                    "num_variables": num_vars,
+                    "num_states": 1 << num_vars,
+                    "shots": clean_shots,
+                    "seed": clean_seed,
+                    "penalty_weight": PENALTY_WEIGHT,
+                    "constraints_count": len(clean_constraints),
+                    "qaoa": qaoa_meta,
+                    "milp": milp_meta,
+                    "hardware": hw_info,
+                    "comparison": comparison,
+                    "top_states": sim_top_states,
+                    "sensitivity": None,
+                }
+
+            # 4. Submit ONLY the final transpiled circuit when hardware_dry_run=False.
+            sampler = SamplerV2(mode=backend)
+            job = sampler.run([isa_circuit], shots=clean_shots)
+            hw_info["submitted"] = True
+            hw_info["job_id"] = job.job_id()
+            result = job.result()
+            hw_counts = _extract_sampler_counts(result[0])
+            total_hw_shots = sum(int(v) for v in hw_counts.values())
+            prob_hw = _counts_optimal_probability(hw_counts, opt_mask)
+            hw_top_states = _rank_sampled_counts(
+                counts=hw_counts,
+                clean_vars=clean_vars,
+                q_obj=q_obj,
+                q_total=q_total,
+                penalty_offset=penalty_offset,
+                clean_constraints=clean_constraints,
+                total_shots=total_hw_shots,
+            )
+            hw_matches_milp = bool(
+                hw_top_states[0]["constraints_satisfied"]
+                and abs(hw_top_states[0]["objective_score"] - milp_score) <= 1e-6
+            )
+            comparison["optimal_prob_hardware"] = _round_clean(prob_hw)
+            comparison["hardware_vs_random"] = (
+                _round_clean(prob_hw / prob_random) if prob_random > 0.0 else None
+            )
+            comparison["hardware_top_score"] = hw_top_states[0]["objective_score"]
+            comparison["hardware_matches_milp"] = hw_matches_milp
+
+            return {
+                "status": "ok",
+                "solver": "qaoa_hardware",
+                "num_variables": num_vars,
+                "num_states": 1 << num_vars,
+                "shots": total_hw_shots,
+                "seed": clean_seed,
+                "penalty_weight": PENALTY_WEIGHT,
+                "constraints_count": len(clean_constraints),
+                "qaoa": qaoa_meta,
+                "milp": milp_meta,
+                "hardware": hw_info,
+                "comparison": comparison,
+                "top_states": hw_top_states,
+                "sensitivity": None,
+            }
+        except InputValidationError as exc:
+            return {
+                "status": "error",
+                "error_type": "validation_error",
+                "message": exc.message,
+                "field": exc.field,
+                "details": exc.details,
+            }
+        except Exception as exc:
+            # Never leak credentials in error messages.
+            msg = str(exc)
+            if token:
+                msg = msg.replace(token, "[REDACTED]")
+            logger.exception("IBM hardware QAOA execution failed")
+            return {
+                "status": "error",
+                "error_type": "solver_error",
+                "message": f"IBM hardware QAOA failed: {msg}",
+                "field": None,
+                "details": {"exception_type": type(exc).__name__},
+            }
+
     try:
         hamiltonian, h_fields, j_couplings, ising_offset, is_trivial = qubo_to_ising(
             q_matrix=q_total,
@@ -1304,6 +1780,7 @@ def optimize_decision_space(
             is_trivial=is_trivial,
             shots=clean_shots,
             seed=clean_seed,
+            reps=qaoa_reps,
         )
     except Exception as exc:
         logger.exception("QAOA optimization failed")
@@ -1315,64 +1792,15 @@ def optimize_decision_space(
             "details": {"exception_type": type(exc).__name__},
         }
 
-    # Qiskit counts keys are little-endian (rightmost char is qubit 0).
-    # Vectorize constraint checking and objective scoring across ALL sampled
-    # states, then rank by (valid DESC, objective_score DESC, count DESC, bitstring ASC).
-    q_items = list(counts.items())
-    q_keys = [k.replace(" ", "") for k, _ in q_items]
-    cnt_arr = np.array([int(c) for _, c in q_items], dtype=np.int64)
-    basis_idx = np.array([int(k, 2) for k in q_keys], dtype=np.int64)
-    x_mat = (
-        (basis_idx[:, None] >> np.arange(num_vars, dtype=np.int64)) & 1
-    ).astype(np.float64)
-    obj_scores = -((x_mat @ q_obj) * x_mat).sum(axis=1)
-
-    valid_mask = np.ones(len(q_items), dtype=bool)
-    for rule in clean_constraints:
-        c_type = rule["type"]
-        if c_type == "mutex":
-            valid_mask &= x_mat[:, rule["indices"]].sum(axis=1) <= 1.0 + 1e-9
-        elif c_type == "exact_k":
-            valid_mask &= np.abs(x_mat[:, rule["indices"]].sum(axis=1) - rule["k"]) <= 1e-9
-        elif c_type == "requires":
-            a = rule["if_index"]
-            b = rule["then_index"]
-            valid_mask &= ~((x_mat[:, a] > 0.5) & (x_mat[:, b] < 0.5))
-
-    order = sorted(
-        range(len(q_items)),
-        key=lambda idx: (
-            not bool(valid_mask[idx]),
-            -_round_clean(float(obj_scores[idx])),
-            -int(cnt_arr[idx]),
-            q_keys[idx][::-1],
-        ),
-    )[:TOP_K_STATES]
-
-    top_states: list[dict[str, Any]] = []
-    for rank, idx in enumerate(order, start=1):
-        clean_qiskit = q_keys[idx]
-        var_bitstring = clean_qiskit[::-1]
-        count = int(cnt_arr[idx])
-        bits = [int(ch) for ch in var_bitstring]
-        eval_info = evaluate_state(
-            bits=bits,
-            variables=clean_vars,
-            q_obj=q_obj,
-            q_total=q_total,
-            penalty_offset=penalty_offset,
-            hard_constraints=clean_constraints,
-        )
-        top_states.append(
-            {
-                "rank": rank,
-                "bitstring": var_bitstring,
-                "qiskit_bitstring": clean_qiskit,
-                "probability": round(count / clean_shots, 6),
-                "counts": count,
-                **eval_info,
-            }
-        )
+    top_states = _rank_sampled_counts(
+        counts=counts,
+        clean_vars=clean_vars,
+        q_obj=q_obj,
+        q_total=q_total,
+        penalty_offset=penalty_offset,
+        clean_constraints=clean_constraints,
+        total_shots=clean_shots,
+    )
 
     sensitivity_info: dict[str, Any] | None = None
     if sensitivity_runs > 0:

@@ -391,6 +391,60 @@ def test_vectorized_qaoa_matches_qiskit_ansatz() -> None:
     assert np.max(np.abs(probs_np - probs_qk)) < 1e-12
 
 
+def test_exact_milp_solver_140_vars_and_explicit_qaoa_ceiling() -> None:
+    """Exact MILP handles 140+ variables without QAOA metadata; qaoa rejects N=15."""
+    n = 140
+    vars_140 = [f"x{i}" for i in range(n)]
+    lin_140 = [float((i % 5) - 1) for i in range(n)]
+    quad_140 = [(i, i + 1, 2.0 if i % 2 == 0 else -1.5) for i in range(n - 1)]
+    cons_140 = [{"type": "mutex", "indices": [0, 1]}, {"type": "exact_k", "indices": [2, 3, 4], "k": 1}]
+
+    res_auto = optimize_decision_space(
+        variables=vars_140,
+        linear_weights=lin_140,
+        quadratic_interactions=quad_140,
+        hard_constraints=cons_140,
+    )
+    assert res_auto["status"] == "ok"
+    assert res_auto["solver"] == "milp_exact"
+    assert "qaoa" not in res_auto
+    assert res_auto["milp"]["proven_optimal"] is True
+    assert res_auto["top_states"][0]["constraints_satisfied"] is True
+
+    res_qaoa_15 = optimize_decision_space(
+        variables=[f"v{i}" for i in range(15)],
+        linear_weights=[1.0] * 15,
+        solver="qaoa",
+    )
+    assert res_qaoa_15["status"] == "error"
+    assert res_qaoa_15["error_type"] == "validation_error"
+    assert res_qaoa_15["field"] == "variables"
+
+    res_bad_solver = optimize_decision_space(
+        variables=["a", "b"],
+        linear_weights=[1.0, 2.0],
+        solver="invalid",
+    )
+    assert res_bad_solver["status"] == "error"
+    assert res_bad_solver["field"] == "solver"
+
+
+def test_exact_milp_detects_infeasible_constraints() -> None:
+    """Infeasible hard constraints return a structured validation error under MILP."""
+    res = optimize_decision_space(
+        variables=["a", "b"],
+        linear_weights=[1.0, 1.0],
+        hard_constraints=[
+            {"type": "mutex", "indices": [0, 1]},
+            {"type": "exact_k", "indices": [0, 1], "k": 2},
+        ],
+        solver="milp",
+    )
+    assert res["status"] == "error"
+    assert res["error_type"] == "validation_error"
+    assert res["field"] == "hard_constraints"
+
+
 def test_mcp_server_registers_tool() -> None:
     """FastMCP server exposes 'optimize_decision_space' tool."""
     assert mcp.name == "quantum-state-optimizer"

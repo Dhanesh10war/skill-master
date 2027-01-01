@@ -21,14 +21,17 @@ from qiskit import QuantumCircuit, transpile
 from qiskit.circuit.library import qaoa_ansatz
 from qiskit.quantum_info import SparsePauliOp
 from qiskit_aer import AerSimulator
-from scipy.optimize import minimize
+from scipy import sparse
+from scipy.optimize import Bounds, LinearConstraint, milp, minimize
 
 logger = logging.getLogger("quantum-state-optimizer")
 # Prevent Qiskit transpiler pass timings from spamming stderr under FastMCP logging.
 logging.getLogger("qiskit").setLevel(logging.WARNING)
 logging.getLogger("qiskit_aer").setLevel(logging.WARNING)
 
-MAX_QUBITS = 14
+MAX_QAOA_QUBITS = 14
+MAX_QUBITS = 500
+VALID_SOLVERS = {"auto", "qaoa", "milp"}
 WEIGHT_MIN = -10.0
 WEIGHT_MAX = 10.0
 PENALTY_WEIGHT = 50.0
@@ -787,6 +790,134 @@ def _run_qaoa(
     return counts, meta
 
 
+def _solve_exact_milp(
+    num_vars: int,
+    linear_weights: list[float],
+    quadratic_interactions: list[tuple[int, int, float]],
+    hard_constraints: list[dict[str, Any]],
+    time_limit: float = 30.0,
+) -> tuple[list[int], dict[str, Any]]:
+    """Solve binary quadratic maximization exactly using SciPy HiGHS MILP.
+
+    Uses standard McCormick linearization (y_ij = x_i * x_j for binary x):
+    - For J_ij > 0: y_ij <= x_i and y_ij <= x_j
+    - For J_ij < 0: x_i + x_j - y_ij <= 1 and y_ij >= 0
+    Hard constraints are enforced natively as exact linear constraints with
+    zero penalty distortion.
+    """
+    pair_weights: dict[tuple[int, int], float] = {}
+    for a, b, w in quadratic_interactions:
+        if w == 0.0:
+            continue
+        i, j = (a, b) if a < b else (b, a)
+        pair_weights[(i, j)] = pair_weights.get((i, j), 0.0) + float(w)
+
+    pairs = [(i, j, w) for (i, j), w in sorted(pair_weights.items()) if abs(w) > 1e-12]
+    num_pairs = len(pairs)
+    total_vars = num_vars + num_pairs
+
+    c = np.zeros(total_vars, dtype=np.float64)
+    for i, w in enumerate(linear_weights):
+        c[i] = -float(w)
+    for k, (_, _, w) in enumerate(pairs):
+        c[num_vars + k] = -float(w)
+
+    integrality = np.zeros(total_vars, dtype=np.int8)
+    integrality[:num_vars] = 1
+    bounds = Bounds(np.zeros(total_vars), np.ones(total_vars))
+
+    rows: list[int] = []
+    cols: list[int] = []
+    data: list[float] = []
+    lb: list[float] = []
+    ub: list[float] = []
+    r = 0
+
+    for k, (i, j, w) in enumerate(pairs):
+        yk = num_vars + k
+        if w > 0.0:
+            rows.extend([r, r])
+            cols.extend([yk, i])
+            data.extend([1.0, -1.0])
+            lb.append(-np.inf)
+            ub.append(0.0)
+            r += 1
+
+            rows.extend([r, r])
+            cols.extend([yk, j])
+            data.extend([1.0, -1.0])
+            lb.append(-np.inf)
+            ub.append(0.0)
+            r += 1
+        else:
+            rows.extend([r, r, r])
+            cols.extend([i, j, yk])
+            data.extend([1.0, 1.0, -1.0])
+            lb.append(-np.inf)
+            ub.append(1.0)
+            r += 1
+
+    for rule in hard_constraints:
+        c_type = rule["type"]
+        if c_type == "mutex":
+            for idx in rule["indices"]:
+                rows.append(r)
+                cols.append(idx)
+                data.append(1.0)
+            lb.append(-np.inf)
+            ub.append(1.0)
+            r += 1
+        elif c_type == "exact_k":
+            for idx in rule["indices"]:
+                rows.append(r)
+                cols.append(idx)
+                data.append(1.0)
+            lb.append(float(rule["k"]))
+            ub.append(float(rule["k"]))
+            r += 1
+        elif c_type == "requires":
+            a = rule["if_index"]
+            b = rule["then_index"]
+            rows.extend([r, r])
+            cols.extend([a, b])
+            data.extend([1.0, -1.0])
+            lb.append(-np.inf)
+            ub.append(0.0)
+            r += 1
+
+    constraints = None
+    if r > 0:
+        mat = sparse.csc_matrix((data, (rows, cols)), shape=(r, total_vars))
+        constraints = LinearConstraint(mat, lb, ub)
+
+    res = milp(
+        c=c,
+        integrality=integrality,
+        bounds=bounds,
+        constraints=constraints,
+        options={"mip_rel_gap": 0.0, "time_limit": time_limit},
+    )
+    if res.status == 2:
+        raise InputValidationError(
+            "Hard constraints are infeasible (no valid binary assignment exists).",
+            field="hard_constraints",
+            details={"milp_status": int(res.status), "milp_message": str(res.message)},
+        )
+    if not res.success or res.x is None:
+        raise RuntimeError(f"HiGHS MILP failed (status={res.status}): {res.message}")
+
+    bits = [int(round(res.x[i])) for i in range(num_vars)]
+    meta = {
+        "backend": "scipy.optimize.milp (HiGHS)",
+        "linearization": "McCormick",
+        "auxiliary_variables": num_pairs,
+        "linear_constraints": r,
+        "status": "optimal" if res.status == 0 else f"status_{res.status}",
+        "proven_optimal": res.status == 0,
+    }
+    return bits, meta
+
+
 @mcp.tool()
 def optimize_decision_space(
     variables: list[str],
@@ -795,27 +926,38 @@ def optimize_decision_space(
     hard_constraints: list[dict[str, Any]] | None = None,
     shots: int = DEFAULT_SHOTS,
     seed: int = DEFAULT_SEED,
+    solver: str = "auto",
 ) -> dict[str, Any]:
-    """Optimize a binary decision problem using Qiskit QAOA (reps=3) on AerSimulator.
+    """Optimize a binary decision problem via QAOA (N <= 14) or exact HiGHS MILP (N <= 500).
 
     Args:
-        variables: Up to 14 unique binary decision variable names (0=Excluded, 1=Selected).
+        variables: Up to 500 unique binary decision variable names (0=Excluded, 1=Selected).
+            QAOA supports up to 14 variables; larger problems route to exact HiGHS MILP.
         linear_weights: Standalone value for selecting each variable, each in [-10.0, 10.0].
         quadratic_interactions: Optional pairwise interactions [idx_a, idx_b, weight]
             with weight in [-10.0, 10.0] (positive=synergy, negative=conflict).
-        hard_constraints: Optional strict rules penalized with weight=50.0:
+        hard_constraints: Optional strict rules:
             - {"type": "mutex", "indices": [0, 1, ...]} (at most one is 1)
             - {"type": "exact_k", "indices": [0, 1, ...], "k": 1} (exactly k are 1)
             - {"type": "requires", "if_index": 1, "then_index": 0} (if 1 then 0)
-        shots: Measurement shots on the optimized QAOA circuit (default: 4096).
-        seed: Deterministic simulator and initialization seed (default: 42).
+        shots: Measurement shots for QAOA (default: 4096; unused for MILP).
+        seed: Deterministic seed for QAOA initialization & sampling (default: 42).
+        solver: "auto" (QAOA for N <= 14, exact MILP for N > 14), "qaoa", or "milp".
 
     Returns:
-        Structured dict with the top 3 collapsed states (bitstrings in variable
-        order x_0...x_{N-1}, probabilities, exact classical objective scores,
-        constraint satisfaction status, and SELECTED/EXCLUDED mappings), or a
-        structured JSON error dict if inputs are malformed.
+        Structured dict naming the solver actually executed ("qaoa" or "milp_exact")
+        with top collapsed/optimal states ranked by constraint validity then exact
+        objective score, or a structured JSON error dict if inputs are malformed.
     """
+    if not isinstance(solver, str) or solver not in VALID_SOLVERS:
+        return {
+            "status": "error",
+            "error_type": "validation_error",
+            "message": f"Invalid solver {solver!r}. Allowed values: {sorted(VALID_SOLVERS)}.",
+            "field": "solver",
+            "details": {"value": repr(solver), "allowed": sorted(VALID_SOLVERS)},
+        }
+
     try:
         (
             clean_vars,
@@ -841,14 +983,90 @@ def optimize_decision_space(
             "details": exc.details,
         }
 
-    try:
-        num_vars = len(clean_vars)
-        q_obj, q_total, penalty_offset = build_qubo(
-            linear_weights=clean_linear,
-            quadratic_interactions=clean_quad,
+    num_vars = len(clean_vars)
+    if solver == "qaoa" and num_vars > MAX_QAOA_QUBITS:
+        return {
+            "status": "error",
+            "error_type": "validation_error",
+            "message": (
+                f"Number of variables ({num_vars}) exceeds the {MAX_QAOA_QUBITS}-qubit "
+                "ceiling for solver='qaoa'. Use solver='milp' or solver='auto'."
+            ),
+            "field": "variables",
+            "details": {"num_variables": num_vars, "max_qaoa_qubits": MAX_QAOA_QUBITS},
+        }
+
+    chosen_solver = (
+        "qaoa"
+        if (solver == "qaoa" or (solver == "auto" and num_vars <= MAX_QAOA_QUBITS))
+        else "milp_exact"
+    )
+
+    q_obj, q_total, penalty_offset = build_qubo(
+        linear_weights=clean_linear,
+        quadratic_interactions=clean_quad,
+        hard_constraints=clean_constraints,
+        penalty_weight=PENALTY_WEIGHT,
+    )
+
+    if chosen_solver == "milp_exact":
+        try:
+            opt_bits, milp_meta = _solve_exact_milp(
+                num_vars=num_vars,
+                linear_weights=clean_linear,
+                quadratic_interactions=clean_quad,
+                hard_constraints=clean_constraints,
+            )
+        except InputValidationError as exc:
+            return {
+                "status": "error",
+                "error_type": "validation_error",
+                "message": exc.message,
+                "field": exc.field,
+                "details": exc.details,
+            }
+        except Exception as exc:
+            logger.exception("MILP optimization failed")
+            return {
+                "status": "error",
+                "error_type": "solver_error",
+                "message": f"Exact MILP execution failed: {exc}",
+                "field": None,
+                "details": {"exception_type": type(exc).__name__},
+            }
+
+        var_bitstring = "".join(str(b) for b in opt_bits)
+        eval_info = evaluate_state(
+            bits=opt_bits,
+            variables=clean_vars,
+            q_obj=q_obj,
+            q_total=q_total,
+            penalty_offset=penalty_offset,
             hard_constraints=clean_constraints,
-            penalty_weight=PENALTY_WEIGHT,
         )
+        return {
+            "status": "ok",
+            "solver": "milp_exact",
+            "num_variables": num_vars,
+            "num_states": 1 << num_vars,
+            "shots": None,
+            "seed": clean_seed,
+            "penalty_weight": 0.0,
+            "constraints_count": len(clean_constraints),
+            "milp": milp_meta,
+            "top_states": [
+                {
+                    "rank": 1,
+                    "bitstring": var_bitstring,
+                    "qiskit_bitstring": var_bitstring[::-1],
+                    "probability": 1.0,
+                    "counts": None,
+                    **eval_info,
+                }
+            ],
+        }
+
+    try:
         hamiltonian, h_fields, j_couplings, ising_offset, is_trivial = qubo_to_ising(
             q_matrix=q_total,
             qubo_offset=penalty_offset,

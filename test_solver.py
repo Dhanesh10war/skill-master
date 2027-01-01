@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import itertools
 import json
 from typing import Any
@@ -17,6 +18,11 @@ from server import (
     mcp,
     optimize_decision_space,
     qubo_to_ising,
+)
+
+requires_qaoa = pytest.mark.skipif(
+    importlib.util.find_spec("qiskit") is None,
+    reason="optional [qaoa] extra is not installed",
 )
 
 
@@ -64,6 +70,7 @@ def brute_force_optimum(
     return best_score, best_bitstrings
 
 
+@requires_qaoa
 def test_architecture_tradeoff_mutex_and_requires() -> None:
     """Architecture trade-off: compute/storage/caching layers with mutex & requires."""
     variables = [
@@ -171,6 +178,7 @@ def test_product_strategy_exact_k_synergy() -> None:
     assert set(top["selected"]) == {"seo_content", "product_led_free"}
 
 
+@requires_qaoa
 def test_math_logic_puzzle_max_cut_4_var() -> None:
     """NP-hard logic puzzle: 4-vertex weighted Max-Cut matched to brute-force optimum.
 
@@ -223,6 +231,7 @@ def test_math_logic_puzzle_max_cut_4_var() -> None:
     assert top["probability"] > result["top_states"][1]["probability"]
 
 
+@requires_qaoa
 def test_qubo_to_ising_exact_spectral_equivalence() -> None:
     """Every computational basis state eigenvalue matches QUBO energy to 1e-9."""
     linear_weights = [1.5, -2.0, 3.2, -0.7]
@@ -268,6 +277,7 @@ def test_determinism_same_seed() -> None:
     assert first == second
 
 
+@requires_qaoa
 def test_trivial_zero_hamiltonian() -> None:
     """All-zero weights with no constraints returns cleanly without QAOA failure."""
     result = optimize_decision_space(
@@ -367,6 +377,7 @@ def test_validation_returns_structured_json_errors(
     assert json.loads(json.dumps(result))["status"] == "error"
 
 
+@requires_qaoa
 def test_vectorized_qaoa_matches_qiskit_ansatz() -> None:
     """Vectorized NumPy QAOA statevector matches Qiskit qaoa_ansatz to 1e-12."""
     from qiskit.circuit.library import qaoa_ansatz
@@ -591,6 +602,27 @@ def test_sensitivity_default_off_and_time_limit_partial_sample() -> None:
     )
     assert res_bad["status"] == "error"
     assert res_bad["field"] == "sensitivity_runs"
+
+
+def test_qaoa_missing_dependency_returns_structured_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Requesting solver='qaoa' without the optional [qaoa] extra returns a clean error."""
+    orig_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name: None if name == "qiskit" else orig_find_spec(name),
+    )
+    res = optimize_decision_space(
+        variables=["a", "b"],
+        linear_weights=[1.0, 2.0],
+        solver="qaoa",
+    )
+    assert res["status"] == "error"
+    assert res["error_type"] == "validation_error"
+    assert res["field"] == "solver"
+    assert res["details"]["extra"] == "qaoa"
 
 
 def test_mcp_server_registers_tool() -> None:

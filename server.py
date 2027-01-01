@@ -8,20 +8,21 @@ QAOA here is a classical simulation with no speed or quality advantage over MILP
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 import math
 import re
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from mcp.server.fastmcp import FastMCP
-from qiskit import QuantumCircuit, transpile
-from qiskit.circuit.library import qaoa_ansatz
-from qiskit.quantum_info import SparsePauliOp
-from qiskit_aer import AerSimulator
 from scipy import sparse
 from scipy.optimize import Bounds, LinearConstraint, milp, minimize
+
+if TYPE_CHECKING:
+    from qiskit import QuantumCircuit
+    from qiskit.quantum_info import SparsePauliOp
 
 logger = logging.getLogger("quantum-state-optimizer")
 # Prevent Qiskit transpiler pass timings from spamming stderr under FastMCP logging.
@@ -465,6 +466,8 @@ def qubo_to_ising(
             chars[n - 1 - i] = "Z"
             chars[n - 1 - j] = "Z"
             pauli_terms.append(("".join(chars), float(coeff)))
+
+    from qiskit.quantum_info import SparsePauliOp
 
     if not pauli_terms:
         return (
@@ -1290,6 +1293,19 @@ def optimize_decision_space(
             "sensitivity": sensitivity_info,
         }
 
+    if importlib.util.find_spec("qiskit") is None:
+        return {
+            "status": "error",
+            "error_type": "validation_error",
+            "message": (
+                "solver='qaoa' requires the optional [qaoa] dependency extra "
+                "(install with `pip install 'quantum-state-optimizer[qaoa]'` or "
+                "use solver='auto' / solver='milp')."
+            ),
+            "field": "solver",
+            "details": {"solver": solver, "extra": "qaoa"},
+        }
+
     try:
         hamiltonian, h_fields, j_couplings, ising_offset, is_trivial = qubo_to_ising(
             q_matrix=q_total,
@@ -1423,5 +1439,10 @@ def optimize_decision_space(
     }
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Run the FastMCP stdio server entrypoint."""
     mcp.run()
+
+
+if __name__ == "__main__":
+    main()

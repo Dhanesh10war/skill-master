@@ -69,21 +69,35 @@ def iter_files(root: Path):
 
 
 def parse_frontmatter(skill_md: Path) -> dict[str, str] | None:
+    """Parse flat YAML frontmatter, including folded/literal multiline scalars."""
     text = skill_md.read_text(encoding="utf-8")
     if not text.startswith("---\n"):
         return None
     end = text.find("\n---", 4)
     if end == -1:
         return None
+    lines = text[4:end].splitlines()
     meta: dict[str, str] = {}
-    for line in text[4:end].splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if ":" not in stripped:
+    idx = 0
+    while idx < len(lines):
+        raw = lines[idx]
+        stripped = raw.strip()
+        idx += 1
+        if not stripped or stripped.startswith("#") or ":" not in stripped:
             continue
         key, val = stripped.split(":", 1)
-        meta[key.strip()] = val.strip().strip('"').strip("'")
+        key = key.strip()
+        val = val.strip()
+        if val in {">", ">-", ">+", "|", "|-", "|+"}:
+            block: list[str] = []
+            while idx < len(lines) and (lines[idx].startswith((" ", "\t")) or not lines[idx].strip()):
+                part = lines[idx].strip()
+                if part:
+                    block.append(part)
+                idx += 1
+            meta[key] = " ".join(block)
+        else:
+            meta[key] = val.strip('"').strip("'")
     return meta
 
 

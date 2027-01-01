@@ -35,12 +35,29 @@ jobs:
           for dir in mcp-servers/* skills/*/*; do
             if [ -f "$dir/pyproject.toml" ]; then
               found=1
-              echo "::group::Testing $dir"
-              python3 -m venv "/tmp/venv-$(basename "$dir")"
-              "/tmp/venv-$(basename "$dir")/bin/pip" install --upgrade pip >/dev/null
-              "/tmp/venv-$(basename "$dir")/bin/pip" install -e "$dir" pytest
-              "/tmp/venv-$(basename "$dir")/bin/pytest" -v "$dir"
+              name="$(basename "$dir")"
+              echo "::group::Testing $dir (base)"
+              python3 -m venv "/tmp/venv-$name-base"
+              "/tmp/venv-$name-base/bin/pip" install --upgrade pip >/dev/null
+              "/tmp/venv-$name-base/bin/pip" install -e "$dir" pytest
+              "/tmp/venv-$name-base/bin/pytest" -v "$dir"
               echo "::endgroup::"
+
+              extras="$(python3 -c '
+          import pathlib, sys, tomllib
+          data = tomllib.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          opt = data.get("project", {}).get("optional-dependencies", {})
+          print(",".join(sorted(k for k in opt if k != "dev")))
+          ' "$dir/pyproject.toml")"
+
+              if [ -n "$extras" ]; then
+                echo "::group::Testing $dir (extras: $extras)"
+                python3 -m venv "/tmp/venv-$name-full"
+                "/tmp/venv-$name-full/bin/pip" install --upgrade pip >/dev/null
+                "/tmp/venv-$name-full/bin/pip" install -e "$dir[$extras]" pytest
+                "/tmp/venv-$name-full/bin/pytest" -v "$dir"
+                echo "::endgroup::"
+              fi
             fi
           done
           if [ "$found" -eq 0 ]; then

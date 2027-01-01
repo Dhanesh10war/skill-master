@@ -19,7 +19,7 @@ Nothing merges into `skills/` or `mcp-servers/` unless it passes all six checks 
 
 | Entry | Kind | Deterministic Backbone | Status | Proof |
 | :--- | :--- | :--- | :--- | :--- |
-| `quantum-state-optimizer` | MCP + Skill | Exact HiGHS MILP (`N <= 500`) + sensitivity analysis (opt-in simulated QAOA, `N <= 14`) | Staged for packaging & import | `30/30` exact solver bench, `98.33%` dev / `96.67%` held-out (`gemini-3.5-flash-lite`) |
+| [`quantum-state-optimizer`](mcp-servers/quantum-state-optimizer) | MCP + Skill | Exact HiGHS MILP (`N <= 500`) + sensitivity analysis (opt-in simulated QAOA, `N <= 14`) | Published | `30/30` exact solver bench (`12.223 ms` at `N=14`, `195.4x` vs v1), `24` tests, `98.33%` dev / `96.67%` held-out (`gemini-3.5-flash-lite`) |
 
 *Entries appear in `mcp-servers/` and `skills/` only after passing packaging, CI, and the Production-Ready Gate.*
 

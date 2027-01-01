@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import time
 from typing import Any
 
 import numpy as np
@@ -41,6 +42,11 @@ CVAR_ALPHA = 0.25
 DEFAULT_SHOTS = 4096
 DEFAULT_SEED = 42
 TOP_K_STATES = 3
+DEFAULT_SENSITIVITY_RUNS = 200
+MAX_SENSITIVITY_RUNS = 1000
+SENSITIVITY_PERTURBATION = 0.25
+DEFAULT_SENSITIVITY_TIME_LIMIT_S = 10.0
+FRAGILE_STABILITY_THRESHOLD = 0.80
 
 mcp = FastMCP("quantum-state-optimizer")
 
@@ -790,20 +796,17 @@ def _run_qaoa(
     return counts, meta
 
 
-def _solve_exact_milp(
+def _build_milp_model(
     num_vars: int,
     linear_weights: list[float],
     quadratic_interactions: list[tuple[int, int, float]],
     hard_constraints: list[dict[str, Any]],
-    time_limit: float = 30.0,
-) -> tuple[list[int], dict[str, Any]]:
-    """Solve binary quadratic maximization exactly using SciPy HiGHS MILP.
+) -> tuple[np.ndarray, np.ndarray, Bounds, LinearConstraint | None, list[tuple[int, int, float]], int]:
+    """Build reusable sparse McCormick MILP matrices for binary quadratic maximization.
 
-    Uses standard McCormick linearization (y_ij = x_i * x_j for binary x):
     - For J_ij > 0: y_ij <= x_i and y_ij <= x_j
     - For J_ij < 0: x_i + x_j - y_ij <= 1 and y_ij >= 0
-    Hard constraints are enforced natively as exact linear constraints with
-    zero penalty distortion.
+    Hard constraints are enforced natively as exact linear constraints.
     """
     pair_weights: dict[tuple[int, int], float] = {}
     for a, b, w in quadratic_interactions:
@@ -890,6 +893,23 @@ def _solve_exact_milp(
         mat = sparse.csc_matrix((data, (rows, cols)), shape=(r, total_vars))
         constraints = LinearConstraint(mat, lb, ub)
 
+    return c, integrality, bounds, constraints, pairs, r
+
+
+def _solve_exact_milp(
+    num_vars: int,
+    linear_weights: list[float],
+    quadratic_interactions: list[tuple[int, int, float]],
+    hard_constraints: list[dict[str, Any]],
+    time_limit: float = 30.0,
+) -> tuple[list[int], dict[str, Any]]:
+    """Solve binary quadratic maximization exactly using SciPy HiGHS MILP."""
+    c, integrality, bounds, constraints, pairs, num_constraints = _build_milp_model(
+        num_vars=num_vars,
+        linear_weights=linear_weights,
+        quadratic_interactions=quadratic_interactions,
+        hard_constraints=hard_constraints,
+    )
     res = milp(
         c=c,
         integrality=integrality,
@@ -910,12 +930,153 @@ def _solve_exact_milp(
     meta = {
         "backend": "scipy.optimize.milp (HiGHS)",
         "linearization": "McCormick",
-        "auxiliary_variables": num_pairs,
-        "linear_constraints": r,
+        "auxiliary_variables": len(pairs),
+        "linear_constraints": num_constraints,
         "status": "optimal" if res.status == 0 else f"status_{res.status}",
         "proven_optimal": res.status == 0,
     }
     return bits, meta
+
+
+def _run_sensitivity_analysis(
+    orig_bits: list[int],
+    variables: list[str],
+    linear_weights: list[float],
+    quadratic_interactions: list[tuple[int, int, float]],
+    hard_constraints: list[dict[str, Any]],
+    runs: int,
+    seed: int,
+    time_limit_s: float,
+    perturbation: float = SENSITIVITY_PERTURBATION,
+) -> dict[str, Any]:
+    """Re-solve with HiGHS MILP under seeded +/-25% perturbations of nonzero weights.
+
+    Hard constraints are never varied. Because (1 + u) in [0.75, 1.25] is
+    strictly positive, nonzero quadratic coefficients keep their original signs,
+    so the prebuilt sparse McCormick constraint matrix remains exact across all
+    perturbed runs.
+    """
+    t0 = time.perf_counter()
+    num_vars = len(variables)
+    base_c, integrality, bounds, constraints, pairs, _ = _build_milp_model(
+        num_vars=num_vars,
+        linear_weights=linear_weights,
+        quadratic_interactions=quadratic_interactions,
+        hard_constraints=hard_constraints,
+    )
+    total_vars = base_c.shape[0]
+    nonzero_mask = np.abs(base_c) > 1e-12
+    num_nonzero = int(nonzero_mask.sum())
+
+    orig_vec = np.zeros(total_vars, dtype=np.float64)
+    orig_vec[:num_vars] = orig_bits
+    for k, (i, j, _) in enumerate(pairs):
+        orig_vec[num_vars + k] = float(orig_bits[i] * orig_bits[j])
+
+    rng = np.random.default_rng(np.random.SeedSequence([seed, 1]))
+    stable_count = 0
+    completed_runs = 0
+    timed_out = False
+    match_counts = np.zeros(num_vars, dtype=np.int64)
+    alt_counts: dict[str, int] = {}
+
+    for _ in range(runs):
+        remaining = time_limit_s - (time.perf_counter() - t0)
+        if remaining <= 0.0:
+            timed_out = True
+            break
+
+        if num_nonzero > 0:
+            factors = np.ones(total_vars, dtype=np.float64)
+            factors[nonzero_mask] = 1.0 + rng.uniform(
+                -perturbation, perturbation, size=num_nonzero
+            )
+            perturbed_c = base_c * factors
+        else:
+            perturbed_c = base_c
+
+        res = milp(
+            c=perturbed_c,
+            integrality=integrality,
+            bounds=bounds,
+            constraints=constraints,
+            options={"mip_rel_gap": 0.0, "time_limit": max(remaining, 0.01)},
+        )
+        if res.status != 0 or res.x is None:
+            timed_out = True
+            break
+
+        completed_runs += 1
+        orig_obj = -float(np.dot(perturbed_c, orig_vec))
+        best_obj = -float(res.fun)
+        if orig_obj >= best_obj - 1e-9:
+            stable_count += 1
+            match_counts += 1
+        else:
+            alt_bits = [int(round(res.x[i])) for i in range(num_vars)]
+            for i in range(num_vars):
+                if alt_bits[i] == orig_bits[i]:
+                    match_counts[i] += 1
+            alt_key = "".join(str(b) for b in alt_bits)
+            alt_counts[alt_key] = alt_counts.get(alt_key, 0) + 1
+
+    if completed_runs == 0:
+        return {
+            "solver": "milp_exact",
+            "requested_runs": runs,
+            "completed_runs": 0,
+            "timed_out": timed_out,
+            "time_limit_s": time_limit_s,
+            "perturbation_fraction": perturbation,
+            "seed": seed,
+            "stability": None,
+            "fragile": None,
+            "variable_match_rate": {},
+            "flipped_variables": [],
+            "most_common_alternative": None,
+        }
+
+    stability = stable_count / completed_runs
+    var_match_rate = {
+        variables[i]: _round_clean(int(match_counts[i]) / completed_runs)
+        for i in range(num_vars)
+    }
+    flipped_vars = [
+        name
+        for name, rate in sorted(
+            var_match_rate.items(), key=lambda item: (item[1], item[0])
+        )
+        if rate < 1.0
+    ]
+
+    most_common_alt: dict[str, Any] | None = None
+    if alt_counts:
+        alt_bitstr, alt_cnt = sorted(
+            alt_counts.items(), key=lambda item: (-item[1], item[0])
+        )[0]
+        alt_bits_list = [int(ch) for ch in alt_bitstr]
+        most_common_alt = {
+            "bitstring": alt_bitstr,
+            "count": int(alt_cnt),
+            "fraction_of_runs": _round_clean(alt_cnt / completed_runs),
+            "selected": [variables[i] for i, b in enumerate(alt_bits_list) if b == 1],
+            "excluded": [variables[i] for i, b in enumerate(alt_bits_list) if b == 0],
+        }
+
+    return {
+        "solver": "milp_exact",
+        "requested_runs": runs,
+        "completed_runs": completed_runs,
+        "timed_out": timed_out,
+        "time_limit_s": time_limit_s,
+        "perturbation_fraction": perturbation,
+        "seed": seed,
+        "stability": _round_clean(stability),
+        "fragile": bool(stability < FRAGILE_STABILITY_THRESHOLD),
+        "variable_match_rate": var_match_rate,
+        "flipped_variables": flipped_vars,
+        "most_common_alternative": most_common_alt,
+    }
 
 
 @mcp.tool()
@@ -927,6 +1088,8 @@ def optimize_decision_space(
     shots: int = DEFAULT_SHOTS,
     seed: int = DEFAULT_SEED,
     solver: str = "auto",
+    sensitivity_runs: int = DEFAULT_SENSITIVITY_RUNS,
+    sensitivity_time_limit_s: float = DEFAULT_SENSITIVITY_TIME_LIMIT_S,
 ) -> dict[str, Any]:
     """Optimize a binary decision problem via QAOA (N <= 14) or exact HiGHS MILP (N <= 500).
 
@@ -941,13 +1104,16 @@ def optimize_decision_space(
             - {"type": "exact_k", "indices": [0, 1, ...], "k": 1} (exactly k are 1)
             - {"type": "requires", "if_index": 1, "then_index": 0} (if 1 then 0)
         shots: Measurement shots for QAOA (default: 4096; unused for MILP).
-        seed: Deterministic seed for QAOA initialization & sampling (default: 42).
+        seed: Deterministic seed for QAOA sampling and sensitivity perturbations (default: 42).
         solver: "auto" (QAOA for N <= 14, exact MILP for N > 14), "qaoa", or "milp".
+        sensitivity_runs: Seeded MILP re-solves varying each nonzero weight by up to +/-25%
+            while keeping hard constraints fixed (default: 200; 0 disables).
+        sensitivity_time_limit_s: Wall-clock time limit in seconds for sensitivity runs (default: 10.0).
 
     Returns:
         Structured dict naming the solver actually executed ("qaoa" or "milp_exact")
         with top collapsed/optimal states ranked by constraint validity then exact
-        objective score, or a structured JSON error dict if inputs are malformed.
+        objective score, plus MILP sensitivity analysis, or a structured JSON error.
     """
     if not isinstance(solver, str) or solver not in VALID_SOLVERS:
         return {
@@ -956,6 +1122,34 @@ def optimize_decision_space(
             "message": f"Invalid solver {solver!r}. Allowed values: {sorted(VALID_SOLVERS)}.",
             "field": "solver",
             "details": {"value": repr(solver), "allowed": sorted(VALID_SOLVERS)},
+        }
+
+    if (
+        not _is_strict_int(sensitivity_runs)
+        or sensitivity_runs < 0
+        or sensitivity_runs > MAX_SENSITIVITY_RUNS
+    ):
+        return {
+            "status": "error",
+            "error_type": "validation_error",
+            "message": (
+                f"'sensitivity_runs' must be an integer between 0 and {MAX_SENSITIVITY_RUNS}, "
+                f"got {sensitivity_runs!r}."
+            ),
+            "field": "sensitivity_runs",
+            "details": {"value": repr(sensitivity_runs), "bounds": [0, MAX_SENSITIVITY_RUNS]},
+        }
+
+    if not _is_strict_number(sensitivity_time_limit_s) or float(sensitivity_time_limit_s) <= 0.0:
+        return {
+            "status": "error",
+            "error_type": "validation_error",
+            "message": (
+                f"'sensitivity_time_limit_s' must be a positive finite number, "
+                f"got {sensitivity_time_limit_s!r}."
+            ),
+            "field": "sensitivity_time_limit_s",
+            "details": {"value": repr(sensitivity_time_limit_s)},
         }
 
     try:
@@ -1044,6 +1238,18 @@ def optimize_decision_space(
             penalty_offset=penalty_offset,
             hard_constraints=clean_constraints,
         )
+        sensitivity_info: dict[str, Any] | None = None
+        if sensitivity_runs > 0:
+            sensitivity_info = _run_sensitivity_analysis(
+                orig_bits=opt_bits,
+                variables=clean_vars,
+                linear_weights=clean_linear,
+                quadratic_interactions=clean_quad,
+                hard_constraints=clean_constraints,
+                runs=sensitivity_runs,
+                seed=clean_seed,
+                time_limit_s=float(sensitivity_time_limit_s),
+            )
         return {
             "status": "ok",
             "solver": "milp_exact",
@@ -1064,6 +1270,7 @@ def optimize_decision_space(
                     **eval_info,
                 }
             ],
+            "sensitivity": sensitivity_info,
         }
 
     try:
@@ -1150,6 +1357,38 @@ def optimize_decision_space(
             }
         )
 
+    sensitivity_info: dict[str, Any] | None = None
+    if sensitivity_runs > 0:
+        primary = top_states[0]
+        if primary["constraints_satisfied"]:
+            primary_bits = [int(ch) for ch in primary["bitstring"]]
+            sensitivity_info = _run_sensitivity_analysis(
+                orig_bits=primary_bits,
+                variables=clean_vars,
+                linear_weights=clean_linear,
+                quadratic_interactions=clean_quad,
+                hard_constraints=clean_constraints,
+                runs=sensitivity_runs,
+                seed=clean_seed,
+                time_limit_s=float(sensitivity_time_limit_s),
+            )
+        else:
+            sensitivity_info = {
+                "solver": "milp_exact",
+                "requested_runs": sensitivity_runs,
+                "completed_runs": 0,
+                "timed_out": False,
+                "time_limit_s": float(sensitivity_time_limit_s),
+                "perturbation_fraction": SENSITIVITY_PERTURBATION,
+                "seed": clean_seed,
+                "stability": None,
+                "fragile": None,
+                "variable_match_rate": {},
+                "flipped_variables": [],
+                "most_common_alternative": None,
+                "note": "Primary state violated hard constraints; sensitivity analysis skipped.",
+            }
+
     return {
         "status": "ok",
         "solver": "qaoa",
@@ -1161,6 +1400,7 @@ def optimize_decision_space(
         "constraints_count": len(clean_constraints),
         "qaoa": qaoa_meta,
         "top_states": top_states,
+        "sensitivity": sensitivity_info,
     }
 
 

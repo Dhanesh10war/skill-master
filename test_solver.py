@@ -445,6 +445,98 @@ def test_exact_milp_detects_infeasible_constraints() -> None:
     assert res["field"] == "hard_constraints"
 
 
+def test_sensitivity_clearly_stable_problem() -> None:
+    """Clearly separated optimum stays optimal in all 200 +/-25% MILP re-solves."""
+    res = optimize_decision_space(
+        variables=["postgres", "sqlite", "redis", "cdn"],
+        linear_weights=[5.0, 1.0, 3.0, 2.0],
+        quadratic_interactions=[(0, 2, 4.0), (0, 3, 2.0)],
+        hard_constraints=[
+            {"type": "exact_k", "indices": [0, 1], "k": 1},
+            {"type": "requires", "if_index": 2, "then_index": 0},
+        ],
+        seed=42,
+        solver="milp",
+    )
+    assert res["status"] == "ok"
+    assert res["top_states"][0]["selected"] == ["postgres", "redis", "cdn"]
+    sens = res["sensitivity"]
+    assert sens["solver"] == "milp_exact"
+    assert sens["requested_runs"] == 200
+    assert sens["completed_runs"] == 200
+    assert sens["timed_out"] is False
+    assert sens["stability"] == pytest.approx(1.0)
+    assert sens["fragile"] is False
+    assert sens["flipped_variables"] == []
+    assert sens["most_common_alternative"] is None
+    assert all(rate == pytest.approx(1.0) for rate in sens["variable_match_rate"].values())
+
+
+def test_sensitivity_near_tied_problem_is_fragile() -> None:
+    """Near-tied competing choices flip frequently under +/-25% perturbations."""
+    res = optimize_decision_space(
+        variables=["option_a", "option_b", "addon"],
+        linear_weights=[3.05, 3.0, 0.0],
+        quadratic_interactions=[(0, 2, 0.5), (1, 2, 0.5)],
+        hard_constraints=[{"type": "exact_k", "indices": [0, 1], "k": 1}],
+        seed=42,
+        solver="milp",
+    )
+    assert res["status"] == "ok"
+    assert res["top_states"][0]["assignment"]["option_a"] == "SELECTED (1)"
+    sens = res["sensitivity"]
+    assert sens["solver"] == "milp_exact"
+    assert sens["requested_runs"] == 200
+    assert sens["completed_runs"] == 200
+    assert sens["timed_out"] is False
+    assert sens["stability"] < 0.80
+    assert sens["fragile"] is True
+    assert "option_a" in sens["flipped_variables"]
+    assert "option_b" in sens["flipped_variables"]
+    assert sens["variable_match_rate"]["option_a"] < 0.80
+    assert sens["variable_match_rate"]["option_b"] < 0.80
+    assert sens["variable_match_rate"]["addon"] == pytest.approx(1.0)
+    alt = sens["most_common_alternative"]
+    assert alt is not None
+    assert alt["selected"] == ["option_b", "addon"]
+    assert alt["count"] > 0
+
+
+def test_sensitivity_disable_and_time_limit() -> None:
+    """sensitivity_runs=0 disables analysis; tiny time limit stops cleanly."""
+    res_off = optimize_decision_space(
+        variables=["a", "b"],
+        linear_weights=[2.0, 1.0],
+        solver="milp",
+        sensitivity_runs=0,
+    )
+    assert res_off["status"] == "ok"
+    assert res_off["sensitivity"] is None
+
+    res_limited = optimize_decision_space(
+        variables=[f"v{i}" for i in range(40)],
+        linear_weights=[float((i % 5) - 1) for i in range(40)],
+        quadratic_interactions=[(i, i + 1, 1.5 if i % 2 == 0 else -1.5) for i in range(39)],
+        hard_constraints=[{"type": "exact_k", "indices": [0, 1, 2], "k": 1}],
+        solver="milp",
+        sensitivity_runs=200,
+        sensitivity_time_limit_s=0.05,
+    )
+    assert res_limited["status"] == "ok"
+    sens = res_limited["sensitivity"]
+    assert sens["requested_runs"] == 200
+    assert sens["completed_runs"] < 200
+    assert sens["timed_out"] is True
+
+    res_bad = optimize_decision_space(
+        variables=["a", "b"],
+        linear_weights=[1.0, 2.0],
+        sensitivity_runs=-1,
+    )
+    assert res_bad["status"] == "error"
+    assert res_bad["field"] == "sensitivity_runs"
+
+
 def test_mcp_server_registers_tool() -> None:
     """FastMCP server exposes 'optimize_decision_space' tool."""
     assert mcp.name == "quantum-state-optimizer"

@@ -85,3 +85,8 @@ Activate automatically when the request involves:
    - Contrast why each runner-up in `top_states[1:]` lost—citing either lower
      `objective_score` (lost synergy, added conflict, or lower standalone value)
      or specific `violated_constraints`.
+   - Report `sensitivity.stability` (and `completed_runs`/`requested_runs`). If
+     `sensitivity.stability < 0.80` (`sensitivity.fragile == true`), explicitly
+     call the decision **"fragile"**, name every variable that flips
+     (`sensitivity.flipped_variables` with its `variable_match_rate`), and note
+     `sensitivity.most_common_alternative`.

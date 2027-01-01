@@ -27,26 +27,41 @@ Activate automatically when the request involves:
 
 ## Problem Decomposition Rules
 
-1. **Extract 4–12 orthogonal binary variables** (`0` = Excluded, `1` = Selected),
-   using concise, unique names. Stay strictly within the server ceiling of
-   `N <= 14`.
-2. **Enforce mutual exclusivity explicitly.** Never encode competing options
-   (e.g., PostgreSQL vs. MongoDB) as unconstrained variables. Always add:
-   - `{"type": "mutex", "indices": [i, j, ...]}` — at most one is `1`.
-   - `{"type": "exact_k", "indices": [i, j, ...], "k": k}` — exactly `k` are `1`.
-   - `{"type": "requires", "if_index": a, "then_index": b}` — selecting `a`
-     forces `b`.
+1. **Extract orthogonal binary variables** (`0` = Excluded, `1` = Selected)
+   using concise, unique names. Default `solver="auto"` uses QAOA for
+   `N <= 14` and exact HiGHS MILP for `15 <= N <= 500` (pass `solver="milp"`
+   for exact fast solves at any `N`, or `solver="qaoa"` strictly for `N <= 14`).
+2. **Map hard constraints literally — never swap `mutex`, `exact_k`, or `requires`:**
+   - *"at most one" / "cannot both" / "no two adjacent" (skipping all allowed)*
+     → `{"type": "mutex", "indices": [i, j, ...]}` **alone**. Do NOT also add
+     `requires` between conflicting/adjacent variables.
+   - *"strictly/exactly k" / "must pick one" / "pin X to 1" (skipping forbidden)*
+     → `{"type": "exact_k", "indices": [i, j, ...], "k": k}` (never downgrade
+     *"strictly one"* to `mutex`).
+   - *"A depends on / only works with / requires B"*
+     → `{"type": "requires", "if_index": a, "then_index": b}` (`a != b`; never
+     reverse direction and never emit `if_index == then_index`).
+   - Express soft penalties (*"contradicts"*, *"friction"*, *"cannibalizes"*)
+     as negative `quadratic_interactions`, NOT hard `mutex` constraints.
 3. **Normalize weights onto `[-5.0, +5.0]`** (server accepts `[-10.0, +10.0]`,
    hard penalty is `50.0`):
    - `linear_weights[i]`: `+5` critical/high-value, `0` neutral, `-5` costly/risky.
    - `quadratic_interactions`: `[idx_a, idx_b, weight]` where `idx_a != idx_b`;
-     positive = synergy/complementarity (or Max-Cut edge reward via equivalent
-     Ising mapping), negative = conflict/redundancy/overlap.
+     positive = synergy/complementarity, negative = conflict/redundancy/overlap.
+   - **Expand algebraic objectives explicitly** before populating arrays:
+     - *Weighted Max-Cut* edge `(u, v)` of weight `w`: add `+w` to
+       `linear_weights[u]`, add `+w` to `linear_weights[v]`, and add
+       `[u, v, -2 * w]` to `quadratic_interactions` (sum over all edges, then
+       rescale *all* entries uniformly if any exceeds `[-5, +5]`).
+     - *Weighted Boolean/SAT clauses*: expand each clause into `c_0 + sum c_i x_i
+       + sum c_ij x_i x_j`, drop constants, sum coefficients per variable into
+       `linear_weights` and per pair into `quadratic_interactions`.
    - Keep magnitudes balanced so penalty terms (`50.0`) strictly dominate any
      constraint violation.
-4. **Verify index alignment** before calling the tool: `len(linear_weights) ==
-   len(variables)`, all indices in `[0, N - 1]`, and `bitstring[i]` corresponds
-   to `variables[i]`.
+4. **Verify index alignment and rule consistency** before calling the tool:
+   `len(linear_weights) == len(variables)`, all indices in `[0, N - 1]`, no
+   contradictory `mutex`+`requires` on the same pair, no `if_index == then_index`,
+   and `bitstring[i]` corresponds to `variables[i]`.
 
 ## Execution & Synthesis Loop
 

@@ -1092,13 +1092,44 @@ def optimize_decision_space(
         }
 
     # Qiskit counts keys are little-endian (rightmost char is qubit 0).
-    # Reverse to variable order x_0 x_1 ... x_{N-1}, then rank ALL sampled
-    # states by constraint validity first, exact objective score second, and
-    # measurement probability as tie-breaker (preserving the probability field).
-    evaluated_states: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-    for qiskit_bitstring, count in counts.items():
-        clean_qiskit = qiskit_bitstring.replace(" ", "")
+    # Vectorize constraint checking and objective scoring across ALL sampled
+    # states, then rank by (valid DESC, objective_score DESC, count DESC, bitstring ASC).
+    q_items = list(counts.items())
+    q_keys = [k.replace(" ", "") for k, _ in q_items]
+    cnt_arr = np.array([int(c) for _, c in q_items], dtype=np.int64)
+    basis_idx = np.array([int(k, 2) for k in q_keys], dtype=np.int64)
+    x_mat = (
+        (basis_idx[:, None] >> np.arange(num_vars, dtype=np.int64)) & 1
+    ).astype(np.float64)
+    obj_scores = -((x_mat @ q_obj) * x_mat).sum(axis=1)
+
+    valid_mask = np.ones(len(q_items), dtype=bool)
+    for rule in clean_constraints:
+        c_type = rule["type"]
+        if c_type == "mutex":
+            valid_mask &= x_mat[:, rule["indices"]].sum(axis=1) <= 1.0 + 1e-9
+        elif c_type == "exact_k":
+            valid_mask &= np.abs(x_mat[:, rule["indices"]].sum(axis=1) - rule["k"]) <= 1e-9
+        elif c_type == "requires":
+            a = rule["if_index"]
+            b = rule["then_index"]
+            valid_mask &= ~((x_mat[:, a] > 0.5) & (x_mat[:, b] < 0.5))
+
+    order = sorted(
+        range(len(q_items)),
+        key=lambda idx: (
+            not bool(valid_mask[idx]),
+            -_round_clean(float(obj_scores[idx])),
+            -int(cnt_arr[idx]),
+            q_keys[idx][::-1],
+        ),
+    )[:TOP_K_STATES]
+
+    top_states: list[dict[str, Any]] = []
+    for rank, idx in enumerate(order, start=1):
+        clean_qiskit = q_keys[idx]
         var_bitstring = clean_qiskit[::-1]
+        count = int(cnt_arr[idx])
         bits = [int(ch) for ch in var_bitstring]
         eval_info = evaluate_state(
             bits=bits,
@@ -1108,30 +1139,16 @@ def optimize_decision_space(
             penalty_offset=penalty_offset,
             hard_constraints=clean_constraints,
         )
-        sort_key = (
-            not eval_info["constraints_satisfied"],
-            -eval_info["objective_score"],
-            -int(count),
-            var_bitstring,
+        top_states.append(
+            {
+                "rank": rank,
+                "bitstring": var_bitstring,
+                "qiskit_bitstring": clean_qiskit,
+                "probability": round(count / clean_shots, 6),
+                "counts": count,
+                **eval_info,
+            }
         )
-        evaluated_states.append(
-            (
-                sort_key,
-                {
-                    "bitstring": var_bitstring,
-                    "qiskit_bitstring": clean_qiskit,
-                    "probability": round(count / clean_shots, 6),
-                    "counts": int(count),
-                    **eval_info,
-                },
-            )
-        )
-
-    evaluated_states.sort(key=lambda item: item[0])
-    top_states: list[dict[str, Any]] = [
-        {"rank": rank, **state}
-        for rank, (_, state) in enumerate(evaluated_states[:TOP_K_STATES], start=1)
-    ]
 
     return {
         "status": "ok",

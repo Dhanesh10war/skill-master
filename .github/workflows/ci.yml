@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  repo-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run repository hygiene & gate checks
+        run: python3 scripts/check_repo.py
+
+  entry-tests:
+    needs: repo-gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Discover and run Python entry tests
+        run: |
+          set -euo pipefail
+          found=0
+          for dir in mcp-servers/* skills/*/*; do
+            if [ -f "$dir/pyproject.toml" ]; then
+              found=1
+              echo "::group::Testing $dir"
+              python3 -m venv "/tmp/venv-$(basename "$dir")"
+              "/tmp/venv-$(basename "$dir")/bin/pip" install --upgrade pip >/dev/null
+              "/tmp/venv-$(basename "$dir")/bin/pip" install -e "$dir" pytest
+              "/tmp/venv-$(basename "$dir")/bin/pytest" -v "$dir"
+              echo "::endgroup::"
+            fi
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "No published Python entries yet; skipping entry-tests."
+          fi

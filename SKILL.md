@@ -58,10 +58,11 @@ Activate automatically when the request involves:
        `linear_weights` and per pair into `quadratic_interactions`.
    - Keep magnitudes balanced so penalty terms (`50.0`) strictly dominate any
      constraint violation.
-4. **Verify index alignment and rule consistency** before calling the tool:
-   `len(linear_weights) == len(variables)`, all indices in `[0, N - 1]`, no
-   contradictory `mutex`+`requires` on the same pair, no `if_index == then_index`,
-   and `bitstring[i]` corresponds to `variables[i]`.
+4. **Verify types, index alignment, and rule consistency** before calling the tool:
+   emit bare JSON numbers for all weights (e.g., `1.5`, never quoted strings
+   like `"1.5"`), `len(linear_weights) == len(variables)`, all indices in
+   `[0, N - 1]`, no contradictory `mutex`+`requires` on the same pair, no
+   `if_index == then_index`, and `bitstring[i]` corresponds to `variables[i]`.
 
 ## Execution & Synthesis Loop
 

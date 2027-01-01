@@ -446,7 +446,7 @@ def test_exact_milp_detects_infeasible_constraints() -> None:
 
 
 def test_sensitivity_clearly_stable_problem() -> None:
-    """Clearly separated optimum stays optimal in all 200 +/-25% MILP re-solves."""
+    """Clearly separated optimum has all firm variables and 1.0 stability."""
     res = optimize_decision_space(
         variables=["postgres", "sqlite", "redis", "cdn"],
         linear_weights=[5.0, 1.0, 3.0, 2.0],
@@ -457,23 +457,28 @@ def test_sensitivity_clearly_stable_problem() -> None:
         ],
         seed=42,
         solver="milp",
+        sensitivity_runs=200,
     )
     assert res["status"] == "ok"
     assert res["top_states"][0]["selected"] == ["postgres", "redis", "cdn"]
     sens = res["sensitivity"]
+    assert list(sens.keys())[:2] == ["firm_variables", "uncertain_variables"]
+    assert "fragile" not in sens
     assert sens["solver"] == "milp_exact"
     assert sens["requested_runs"] == 200
     assert sens["completed_runs"] == 200
     assert sens["timed_out"] is False
+    assert sens["partial_sample"] is False
+    assert sens["sample_note"] is None
+    assert sens["firm_variables"] == ["cdn", "postgres", "redis", "sqlite"]
+    assert sens["uncertain_variables"] == []
     assert sens["stability"] == pytest.approx(1.0)
-    assert sens["fragile"] is False
-    assert sens["flipped_variables"] == []
     assert sens["most_common_alternative"] is None
     assert all(rate == pytest.approx(1.0) for rate in sens["variable_match_rate"].values())
 
 
-def test_sensitivity_near_tied_problem_is_fragile() -> None:
-    """Near-tied competing choices flip frequently under +/-25% perturbations."""
+def test_sensitivity_near_tied_problem_reports_uncertain_vars() -> None:
+    """Near-tied competing choices are labeled uncertain while fixed ones stay firm."""
     res = optimize_decision_space(
         variables=["option_a", "option_b", "addon"],
         linear_weights=[3.05, 3.0, 0.0],
@@ -481,18 +486,21 @@ def test_sensitivity_near_tied_problem_is_fragile() -> None:
         hard_constraints=[{"type": "exact_k", "indices": [0, 1], "k": 1}],
         seed=42,
         solver="milp",
+        sensitivity_runs=200,
     )
     assert res["status"] == "ok"
     assert res["top_states"][0]["assignment"]["option_a"] == "SELECTED (1)"
     sens = res["sensitivity"]
+    assert list(sens.keys())[:2] == ["firm_variables", "uncertain_variables"]
+    assert "fragile" not in sens
     assert sens["solver"] == "milp_exact"
     assert sens["requested_runs"] == 200
     assert sens["completed_runs"] == 200
     assert sens["timed_out"] is False
+    assert sens["partial_sample"] is False
     assert sens["stability"] < 0.80
-    assert sens["fragile"] is True
-    assert "option_a" in sens["flipped_variables"]
-    assert "option_b" in sens["flipped_variables"]
+    assert sens["firm_variables"] == ["addon"]
+    assert set(sens["uncertain_variables"]) == {"option_a", "option_b"}
     assert sens["variable_match_rate"]["option_a"] < 0.80
     assert sens["variable_match_rate"]["option_b"] < 0.80
     assert sens["variable_match_rate"]["addon"] == pytest.approx(1.0)
@@ -502,16 +510,50 @@ def test_sensitivity_near_tied_problem_is_fragile() -> None:
     assert alt["count"] > 0
 
 
-def test_sensitivity_disable_and_time_limit() -> None:
-    """sensitivity_runs=0 disables analysis; tiny time limit stops cleanly."""
-    res_off = optimize_decision_space(
+def test_sensitivity_large_low_stability_mostly_firm() -> None:
+    """100-var problem with 4 near-tied pairs has low whole-answer stability yet >=90 firm vars."""
+    n = 100
+    variables = [f"v{i}" for i in range(n)]
+    linear = [5.0 if i < 92 else 3.0 for i in range(n)]
+    constraints: list[dict[str, Any]] = []
+    # Four independent near-tied exact_k=1 pairs at indices (92,93)..(98,99)
+    for pair_idx in range(4):
+        a = 92 + 2 * pair_idx
+        b = a + 1
+        linear[a] = 3.05
+        linear[b] = 3.0
+        constraints.append({"type": "exact_k", "indices": [a, b], "k": 1})
+
+    res = optimize_decision_space(
+        variables=variables,
+        linear_weights=linear,
+        hard_constraints=constraints,
+        seed=42,
+        solver="milp",
+        sensitivity_runs=200,
+    )
+    assert res["status"] == "ok"
+    sens = res["sensitivity"]
+    assert list(sens.keys())[:2] == ["firm_variables", "uncertain_variables"]
+    assert "fragile" not in sens
+    assert sens["completed_runs"] == 200
+    assert sens["partial_sample"] is False
+    # All 4 independent pairs must stay put simultaneously (~0.5^4 ≈ 6%).
+    assert sens["stability"] < 0.25
+    assert len(sens["firm_variables"]) == 92
+    assert len(sens["uncertain_variables"]) == 8
+    assert all(sens["variable_match_rate"][f"v{i}"] == pytest.approx(1.0) for i in range(92))
+
+
+def test_sensitivity_default_off_and_time_limit_partial_sample() -> None:
+    """sensitivity_runs defaults to 0; tiny time limit flags a partial sample."""
+    res_default = optimize_decision_space(
         variables=["a", "b"],
         linear_weights=[2.0, 1.0],
         solver="milp",
-        sensitivity_runs=0,
     )
-    assert res_off["status"] == "ok"
-    assert res_off["sensitivity"] is None
+    assert res_default["status"] == "ok"
+    assert res_default["sensitivity"] is None
 
     res_limited = optimize_decision_space(
         variables=[f"v{i}" for i in range(40)],
@@ -527,6 +569,9 @@ def test_sensitivity_disable_and_time_limit() -> None:
     assert sens["requested_runs"] == 200
     assert sens["completed_runs"] < 200
     assert sens["timed_out"] is True
+    assert sens["partial_sample"] is True
+    assert sens["sample_note"] is not None
+    assert "partial sample" in sens["sample_note"].lower()
 
     res_bad = optimize_decision_space(
         variables=["a", "b"],

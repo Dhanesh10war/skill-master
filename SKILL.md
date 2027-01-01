@@ -71,6 +71,8 @@ Activate automatically when the request involves:
    - `linear_weights`: `list[float]`
    - `quadratic_interactions`: `list[[int, int, float]]`
    - `hard_constraints`: `list[dict]` (optional)
+   - `sensitivity_runs`: pass `200` for **architecture, strategy, and
+     debugging** decisions; leave at default `0` for **math/logic puzzles**.
 2. If `"status": "error"`, fix the field named in `field`/`message` and re-call.
 3. Inspect `top_states[0]`:
    - Confirm `constraints_satisfied == true`.
@@ -85,8 +87,13 @@ Activate automatically when the request involves:
    - Contrast why each runner-up in `top_states[1:]` lost—citing either lower
      `objective_score` (lost synergy, added conflict, or lower standalone value)
      or specific `violated_constraints`.
-   - Report `sensitivity.stability` (and `completed_runs`/`requested_runs`). If
-     `sensitivity.stability < 0.80` (`sensitivity.fragile == true`), explicitly
-     call the decision **"fragile"**, name every variable that flips
-     (`sensitivity.flipped_variables` with its `variable_match_rate`), and note
-     `sensitivity.most_common_alternative`.
+   - When `sensitivity` is present, **lead with the two per-variable lists**:
+     - **Firm variables** (`sensitivity.firm_variables`, matched the original
+       choice in `>= 80%` of runs).
+     - **Uncertain variables** (`sensitivity.uncertain_variables`, matched in
+       `< 80%` of runs, include each variable's `variable_match_rate`).
+     Do **not** apply an overall "fragile" label to the whole decision. Report
+     whole-answer `sensitivity.stability` (and `most_common_alternative`) only
+     as a secondary number. If `sensitivity.timed_out == true`, explicitly state
+     that the figures are based on a **partial sample** (`completed_runs` of
+     `requested_runs`).

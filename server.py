@@ -42,11 +42,11 @@ CVAR_ALPHA = 0.25
 DEFAULT_SHOTS = 4096
 DEFAULT_SEED = 42
 TOP_K_STATES = 3
-DEFAULT_SENSITIVITY_RUNS = 200
+DEFAULT_SENSITIVITY_RUNS = 0
 MAX_SENSITIVITY_RUNS = 1000
 SENSITIVITY_PERTURBATION = 0.25
 DEFAULT_SENSITIVITY_TIME_LIMIT_S = 10.0
-FRAGILE_STABILITY_THRESHOLD = 0.80
+FIRM_MATCH_THRESHOLD = 0.80
 
 mcp = FastMCP("quantum-state-optimizer")
 
@@ -1020,19 +1020,28 @@ def _run_sensitivity_analysis(
             alt_key = "".join(str(b) for b in alt_bits)
             alt_counts[alt_key] = alt_counts.get(alt_key, 0) + 1
 
+    partial_sample = bool(timed_out)
+    sample_note = (
+        f"Based on a partial sample ({completed_runs} of {runs} runs completed before time limit)."
+        if partial_sample
+        else None
+    )
+
     if completed_runs == 0:
         return {
-            "solver": "milp_exact",
-            "requested_runs": runs,
+            "firm_variables": [],
+            "uncertain_variables": [],
+            "stability": None,
+            "partial_sample": partial_sample,
+            "sample_note": sample_note,
             "completed_runs": 0,
+            "requested_runs": runs,
             "timed_out": timed_out,
             "time_limit_s": time_limit_s,
+            "solver": "milp_exact",
             "perturbation_fraction": perturbation,
             "seed": seed,
-            "stability": None,
-            "fragile": None,
             "variable_match_rate": {},
-            "flipped_variables": [],
             "most_common_alternative": None,
         }
 
@@ -1041,12 +1050,15 @@ def _run_sensitivity_analysis(
         variables[i]: _round_clean(int(match_counts[i]) / completed_runs)
         for i in range(num_vars)
     }
-    flipped_vars = [
+    firm_vars = sorted(
+        name for name, rate in var_match_rate.items() if rate >= FIRM_MATCH_THRESHOLD
+    )
+    uncertain_vars = [
         name
         for name, rate in sorted(
             var_match_rate.items(), key=lambda item: (item[1], item[0])
         )
-        if rate < 1.0
+        if rate < FIRM_MATCH_THRESHOLD
     ]
 
     most_common_alt: dict[str, Any] | None = None
@@ -1064,17 +1076,19 @@ def _run_sensitivity_analysis(
         }
 
     return {
-        "solver": "milp_exact",
-        "requested_runs": runs,
+        "firm_variables": firm_vars,
+        "uncertain_variables": uncertain_vars,
+        "stability": _round_clean(stability),
+        "partial_sample": partial_sample,
+        "sample_note": sample_note,
         "completed_runs": completed_runs,
+        "requested_runs": runs,
         "timed_out": timed_out,
         "time_limit_s": time_limit_s,
+        "solver": "milp_exact",
         "perturbation_fraction": perturbation,
         "seed": seed,
-        "stability": _round_clean(stability),
-        "fragile": bool(stability < FRAGILE_STABILITY_THRESHOLD),
         "variable_match_rate": var_match_rate,
-        "flipped_variables": flipped_vars,
         "most_common_alternative": most_common_alt,
     }
 
@@ -1107,7 +1121,8 @@ def optimize_decision_space(
         seed: Deterministic seed for QAOA sampling and sensitivity perturbations (default: 42).
         solver: "auto" (QAOA for N <= 14, exact MILP for N > 14), "qaoa", or "milp".
         sensitivity_runs: Seeded MILP re-solves varying each nonzero weight by up to +/-25%
-            while keeping hard constraints fixed (default: 200; 0 disables).
+            while keeping hard constraints fixed (default: 0; pass 200 for architecture,
+            strategy, and debugging decisions).
         sensitivity_time_limit_s: Wall-clock time limit in seconds for sensitivity runs (default: 10.0).
 
     Returns:
@@ -1374,17 +1389,19 @@ def optimize_decision_space(
             )
         else:
             sensitivity_info = {
-                "solver": "milp_exact",
-                "requested_runs": sensitivity_runs,
+                "firm_variables": [],
+                "uncertain_variables": [],
+                "stability": None,
+                "partial_sample": False,
+                "sample_note": None,
                 "completed_runs": 0,
+                "requested_runs": sensitivity_runs,
                 "timed_out": False,
                 "time_limit_s": float(sensitivity_time_limit_s),
+                "solver": "milp_exact",
                 "perturbation_fraction": SENSITIVITY_PERTURBATION,
                 "seed": clean_seed,
-                "stability": None,
-                "fragile": None,
                 "variable_match_rate": {},
-                "flipped_variables": [],
                 "most_common_alternative": None,
                 "note": "Primary state violated hard constraints; sensitivity analysis skipped.",
             }

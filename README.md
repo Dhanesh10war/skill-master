@@ -20,6 +20,7 @@ Nothing merges into `skills/` or `mcp-servers/` unless it passes all six checks 
 | Entry | Kind | Deterministic Backbone | Status | Proof |
 | :--- | :--- | :--- | :--- | :--- |
 | [`quantum-state-optimizer`](mcp-servers/quantum-state-optimizer) | MCP + Skill | Exact HiGHS MILP (`N <= 500`) + sensitivity analysis (opt-in simulated QAOA, `N <= 14`) | Published | `30/30` exact solver bench (`12.223 ms` at `N=14`, `195.4x` vs v1), `24` tests, `98.33%` dev / `96.67%` held-out (`gemini-3.5-flash-lite`) |
+| [`shipgage`](skills/qa/shipgage) | Skill + npm MCP (`shipgage@1.0.0`) | Playwright A11y crawler + `2/2` deterministic replay gate + read-only fix diffs | Published | `6/6` contract tests; local fixture bench `5/7` default, `6/7` with `QAFORGE_FF_ENGINE_V2=true` (`0` FPs; dead-end CTA caveat documented) |
 
 *Entries appear in `mcp-servers/` and `skills/` only after passing packaging, CI, and the Production-Ready Gate.*
 

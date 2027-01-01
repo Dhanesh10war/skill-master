@@ -63,3 +63,27 @@ jobs:
           if [ "$found" -eq 0 ]; then
             echo "No published Python entries yet; skipping entry-tests."
           fi
+
+  node-entry-tests:
+    needs: repo-gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Discover and run Node entry contract tests
+        run: |
+          set -euo pipefail
+          found=0
+          for dir in mcp-servers/* skills/*/*; do
+            if [ -f "$dir/package.json" ]; then
+              found=1
+              echo "::group::Testing $dir (node)"
+              npm --prefix "$dir" test
+              echo "::endgroup::"
+            fi
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "No published Node entries yet; skipping node-entry-tests."
+          fi

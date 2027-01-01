@@ -364,6 +364,33 @@ def test_validation_returns_structured_json_errors(
     assert json.loads(json.dumps(result))["status"] == "error"
 
 
+def test_vectorized_qaoa_matches_qiskit_ansatz() -> None:
+    """Vectorized NumPy QAOA statevector matches Qiskit qaoa_ansatz to 1e-12."""
+    from qiskit.circuit.library import qaoa_ansatz
+    from qiskit.quantum_info import Statevector
+    from server import _evolve_qaoa_statevector, _ising_diagonal, _partition_qaoa_parameters
+
+    lin = [1.5, -2.0, 3.0, -0.5]
+    quad = [(0, 1, 2.0), (1, 2, -1.5), (2, 3, 1.0)]
+    cons = [{"type": "mutex", "indices": [0, 2]}]
+    _, q_tot, pen_off = build_qubo(lin, quad, cons, PENALTY_WEIGHT)
+    ham, h, j, _, _ = qubo_to_ising(q_tot, pen_off)
+    gammas = np.array([0.02, 0.04, 0.07], dtype=np.float64)
+    betas = np.array([-0.45, -0.25, -0.10], dtype=np.float64)
+
+    diag = _ising_diagonal(4, h, j)
+    sv_np = _evolve_qaoa_statevector(4, diag, gammas, betas)
+    probs_np = np.abs(sv_np) ** 2
+
+    ansatz = qaoa_ansatz(cost_operator=ham, reps=3)
+    gp, bp = _partition_qaoa_parameters(ansatz)
+    bind = {**{gp[i]: float(gammas[i]) for i in range(3)}, **{bp[i]: float(betas[i]) for i in range(3)}}
+    sv_qk = Statevector.from_instruction(ansatz.assign_parameters(bind)).data
+    probs_qk = np.abs(sv_qk) ** 2
+
+    assert np.max(np.abs(probs_np - probs_qk)) < 1e-12
+
+
 def test_mcp_server_registers_tool() -> None:
     """FastMCP server exposes 'optimize_decision_space' tool."""
     assert mcp.name == "quantum-state-optimizer"

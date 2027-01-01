@@ -625,6 +625,34 @@ def evaluate_state(
     }
 
 
+def _evolve_qaoa_statevector(
+    num_vars: int,
+    diag_energies: np.ndarray,
+    gammas: np.ndarray,
+    betas: np.ndarray,
+) -> np.ndarray:
+    """Compute the exact QAOA statevector for H_cost diagonal and X-mixer layers.
+
+    Mathematically identical to ``qaoa_ansatz(cost_operator=H, reps=p)``:
+    initializes |+>^N, then applies exp(-i * gamma_l * H) followed by
+    exp(-i * beta_l * X_q) = cos(beta_l) I - i sin(beta_l) X on every qubit q
+    in Qiskit little-endian order (stride 2^q).
+    """
+    dim = 1 << num_vars
+    psi = np.full(dim, 1.0 / math.sqrt(dim), dtype=np.complex128)
+    for gamma, beta in zip(gammas, betas):
+        psi *= np.exp(-1j * float(gamma) * diag_energies)
+        c = math.cos(float(beta))
+        s = -1j * math.sin(float(beta))
+        for q in range(num_vars):
+            view = psi.reshape(-1, 2, 1 << q)
+            a = view[:, 0, :].copy()
+            b = view[:, 1, :]
+            view[:, 0, :] = c * a + s * b
+            view[:, 1, :] = s * a + c * b
+    return psi
+
+
 def _run_qaoa(
     num_vars: int,
     hamiltonian: SparsePauliOp,
@@ -636,20 +664,24 @@ def _run_qaoa(
     seed: int,
 ) -> tuple[dict[str, int], dict[str, Any]]:
     """Optimize qaoa_ansatz(reps=3) with COBYLA (CVaR alpha=0.25) and sample shots."""
-    shot_simulator = AerSimulator(seed_simulator=seed)
+    rng = np.random.default_rng(seed)
 
     if is_trivial:
-        qc = QuantumCircuit(num_vars)
-        qc.h(range(num_vars))
-        qc.measure_all()
-        transpiled = transpile(qc, shot_simulator, optimization_level=1, seed_transpiler=seed)
-        counts = shot_simulator.run(transpiled, shots=shots, seed_simulator=seed).result().get_counts()
+        dim = 1 << num_vars
+        probs = np.full(dim, 1.0 / dim, dtype=np.float64)
+        sample_counts = rng.multinomial(shots, probs)
+        counts = {
+            format(idx, f"0{num_vars}b"): int(cnt)
+            for idx, cnt in enumerate(sample_counts)
+            if cnt > 0
+        }
         meta = {
             "reps": QAOA_REPS,
             "optimizer": "COBYLA",
             "maxiter": COBYLA_MAXITER,
             "objective": "CVaR",
             "cvar_alpha": CVAR_ALPHA,
+            "backend": "numpy_statevector",
             "converged": True,
             "optimal_energy": _round_clean(ising_offset),
             "optimal_cvar_energy": _round_clean(ising_offset),
@@ -662,9 +694,7 @@ def _run_qaoa(
         }
         return counts, meta
 
-    ansatz = qaoa_ansatz(cost_operator=hamiltonian, reps=QAOA_REPS)
-    gamma_params, beta_params = _partition_qaoa_parameters(ansatz)
-    reps = len(gamma_params)
+    reps = QAOA_REPS
 
     # Scale gamma inversely with the Hamiltonian's max coefficient magnitude so
     # COBYLA optimizes in an O(1) regime even when hard penalties equal 50.0.
@@ -677,7 +707,6 @@ def _run_qaoa(
     # qaoa_ansatz prepares |+>^N (the ground state of -X) and applies
     # exp(-i * gamma * H_cost) followed by exp(-i * beta * X), so minimizing
     # H_cost requires opposite signs (gamma > 0, beta < 0).
-    rng = np.random.default_rng(seed)
     gamma_init = np.array(
         [((layer + 1) / reps) * 1.5 for layer in range(reps)], dtype=np.float64
     )
@@ -696,26 +725,12 @@ def _run_qaoa(
     sort_order = np.argsort(diag_energies)
     sorted_diag = diag_energies[sort_order]
 
-    sv_simulator = AerSimulator(method="statevector", seed_simulator=seed)
-    sv_circuit = ansatz.copy()
-    sv_circuit.save_statevector()
-    transpiled_sv = transpile(
-        sv_circuit, sv_simulator, optimization_level=1, seed_transpiler=seed
-    )
-
     eval_count = 0
 
     def _state_probs(u: np.ndarray) -> np.ndarray:
-        bind_map = {
-            **{gamma_params[i]: [float(u[i] / ham_scale)] for i in range(reps)},
-            **{beta_params[i]: [float(u[reps + i])] for i in range(reps)},
-        }
-        job = sv_simulator.run(
-            transpiled_sv,
-            parameter_binds=[bind_map],
-            seed_simulator=seed,
-        )
-        sv = np.asarray(job.result().get_statevector(), dtype=np.complex128)
+        gammas = u[:reps] / ham_scale
+        betas = u[reps:]
+        sv = _evolve_qaoa_statevector(num_vars, diag_energies, gammas, betas)
         return sv.real * sv.real + sv.imag * sv.imag
 
     def cvar_objective(u: np.ndarray) -> float:
@@ -733,26 +748,22 @@ def _run_qaoa(
 
     best_u = np.asarray(opt_result.x, dtype=np.float64)
     final_probs = _state_probs(best_u)
+    prob_sum = float(np.sum(final_probs))
+    if prob_sum > 0.0:
+        final_probs = final_probs / prob_sum
     expected_energy = float(np.dot(final_probs, diag_energies)) + ising_offset
     optimal_cvar = float(opt_result.fun) + ising_offset
 
     optimal_gamma = [float(best_u[i] / ham_scale) for i in range(reps)]
     optimal_beta = [float(best_u[reps + i]) for i in range(reps)]
-    optimal_bind = {
-        **{gamma_params[i]: optimal_gamma[i] for i in range(reps)},
-        **{beta_params[i]: optimal_beta[i] for i in range(reps)},
-    }
 
-    measured_circuit = ansatz.assign_parameters(optimal_bind)
-    measured_circuit.measure_all()
-    transpiled_measured = transpile(
-        measured_circuit, shot_simulator, optimization_level=1, seed_transpiler=seed
-    )
-    counts = (
-        shot_simulator.run(transpiled_measured, shots=shots, seed_simulator=seed)
-        .result()
-        .get_counts()
-    )
+    # Deterministic Born-rule sampling matching Qiskit little-endian bitstrings.
+    sample_counts = rng.multinomial(shots, final_probs)
+    counts = {
+        format(idx, f"0{num_vars}b"): int(cnt)
+        for idx, cnt in enumerate(sample_counts)
+        if cnt > 0
+    }
 
     meta = {
         "reps": QAOA_REPS,
@@ -760,6 +771,7 @@ def _run_qaoa(
         "maxiter": COBYLA_MAXITER,
         "objective": "CVaR",
         "cvar_alpha": CVAR_ALPHA,
+        "backend": "numpy_statevector",
         "converged": bool(opt_result.success),
         "optimal_energy": _round_clean(expected_energy),
         "optimal_cvar_energy": _round_clean(optimal_cvar),

@@ -1,11 +1,9 @@
-"""Production-ready FastMCP server for QAOA-based binary decision optimization.
+"""Production-ready FastMCP server for binary decision optimization.
 
-Formulates multi-variable decisions with linear values, pairwise interactions,
-and algebraic hard-constraint penalties as a QUBO problem, maps x_i in {0, 1}
-to Ising spins z_i in {+1, -1} via x_i = (1 - z_i) / 2, optimizes a
-parameterized QAOA ansatz (qaoa_ansatz, reps=3) on AerSimulator using COBYLA
-with a CVaR (alpha=0.25) tail objective, and samples 4096 shots to return the
-top collapsed configurations.
+Defaults to exact HiGHS MILP (McCormick linearization, up to 500 binary
+variables). Optional ``solver="qaoa"`` runs a classical statevector simulation
+of a QAOA ansatz (reps=3, up to 14 variables) with COBYLA and CVaR (alpha=0.25);
+QAOA here is a classical simulation with no speed or quality advantage over MILP.
 """
 
 from __future__ import annotations
@@ -1105,11 +1103,15 @@ def optimize_decision_space(
     sensitivity_runs: int = DEFAULT_SENSITIVITY_RUNS,
     sensitivity_time_limit_s: float = DEFAULT_SENSITIVITY_TIME_LIMIT_S,
 ) -> dict[str, Any]:
-    """Optimize a binary decision problem via QAOA (N <= 14) or exact HiGHS MILP (N <= 500).
+    """Optimize a binary decision problem via exact HiGHS MILP (default) or simulated QAOA.
+
+    Default ``solver="auto"`` always runs ``milp_exact`` (up to 500 variables).
+    ``solver="qaoa"`` runs a classical NumPy statevector simulation of QAOA
+    (reps=3, up to 14 variables), which offers no advantage over MILP.
 
     Args:
         variables: Up to 500 unique binary decision variable names (0=Excluded, 1=Selected).
-            QAOA supports up to 14 variables; larger problems route to exact HiGHS MILP.
+            MILP supports up to 500 variables; ``solver="qaoa"`` supports up to 14.
         linear_weights: Standalone value for selecting each variable, each in [-10.0, 10.0].
         quadratic_interactions: Optional pairwise interactions [idx_a, idx_b, weight]
             with weight in [-10.0, 10.0] (positive=synergy, negative=conflict).
@@ -1117,18 +1119,22 @@ def optimize_decision_space(
             - {"type": "mutex", "indices": [0, 1, ...]} (at most one is 1)
             - {"type": "exact_k", "indices": [0, 1, ...], "k": 1} (exactly k are 1)
             - {"type": "requires", "if_index": 1, "then_index": 0} (if 1 then 0)
-        shots: Measurement shots for QAOA (default: 4096; unused for MILP).
+        shots: Measurement shots for ``solver="qaoa"`` (default: 4096; unused for MILP).
         seed: Deterministic seed for QAOA sampling and sensitivity perturbations (default: 42).
-        solver: "auto" (QAOA for N <= 14, exact MILP for N > 14), "qaoa", or "milp".
-        sensitivity_runs: Seeded MILP re-solves varying each nonzero weight by up to +/-25%
-            while keeping hard constraints fixed (default: 0; pass 200 for architecture,
-            strategy, and debugging decisions).
+        solver: "auto" (always uses ``milp_exact``), "milp", or "qaoa" (N <= 14 only).
+        sensitivity_runs: Seeded MILP re-solves (0..1000) varying each nonzero linear
+            and quadratic weight independently by up to +/-25% while keeping hard
+            constraints fixed (default: 0; pass 200 for architecture, strategy, and
+            debugging decisions). Note: on Max-Cut encodings, sensitivity varies
+            node (linear) and edge (quadratic) terms independently, so its results
+            are not meaningful for Max-Cut.
         sensitivity_time_limit_s: Wall-clock time limit in seconds for sensitivity runs (default: 10.0).
 
     Returns:
-        Structured dict naming the solver actually executed ("qaoa" or "milp_exact")
-        with top collapsed/optimal states ranked by constraint validity then exact
-        objective score, plus MILP sensitivity analysis, or a structured JSON error.
+        Structured dict naming the solver actually executed ("milp_exact" or "qaoa")
+        with top states ranked by constraint validity then exact objective score,
+        plus optional MILP sensitivity analysis leading with ``firm_variables``
+        (>=80% match) and ``uncertain_variables`` (<80% match), or a JSON error.
     """
     if not isinstance(solver, str) or solver not in VALID_SOLVERS:
         return {
@@ -1205,11 +1211,7 @@ def optimize_decision_space(
             "details": {"num_variables": num_vars, "max_qaoa_qubits": MAX_QAOA_QUBITS},
         }
 
-    chosen_solver = (
-        "qaoa"
-        if (solver == "qaoa" or (solver == "auto" and num_vars <= MAX_QAOA_QUBITS))
-        else "milp_exact"
-    )
+    chosen_solver = "qaoa" if solver == "qaoa" else "milp_exact"
 
     q_obj, q_total, penalty_offset = build_qubo(
         linear_weights=clean_linear,

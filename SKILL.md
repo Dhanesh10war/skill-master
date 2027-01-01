@@ -4,14 +4,15 @@ description: >-
   Solves multi-variable binary optimization problems across software
   architecture trade-offs, root-cause isolation in coupled subsystems,
   constrained product/GTM resource allocation, and combinatorial math/logic
-  puzzles (SAT, Max-Cut, graph coloring) via Qiskit QAOA phase interference
-  through the `optimize_decision_space` MCP tool.
+  puzzles (SAT, Max-Cut, graph coloring) through the `optimize_decision_space`
+  MCP tool (exact HiGHS MILP by default up to 500 variables; optional classical
+  QAOA simulation up to 14 variables).
 ---
 
 # Quantum State Optimizer
 
-Formulate discrete, coupled decisions as a QUBO problem, convert to an Ising
-Hamiltonian, and collapse onto the optimal configuration using
+Formulate discrete, coupled decisions as binary variables with linear values,
+pairwise interactions, and hard constraints, and solve them with
 `optimize_decision_space`.
 
 ## Trigger Conditions
@@ -28,9 +29,10 @@ Activate automatically when the request involves:
 ## Problem Decomposition Rules
 
 1. **Extract orthogonal binary variables** (`0` = Excluded, `1` = Selected)
-   using concise, unique names. Default `solver="auto"` uses QAOA for
-   `N <= 14` and exact HiGHS MILP for `15 <= N <= 500` (pass `solver="milp"`
-   for exact fast solves at any `N`, or `solver="qaoa"` strictly for `N <= 14`).
+   using concise, unique names. `solver="auto"` (default) always uses exact
+   HiGHS MILP (`milp_exact`, up to `500` variables). `solver="qaoa"` runs only
+   when explicitly requested (up to `14` variables) and is a classical
+   simulation with no advantage over MILP.
 2. **Map hard constraints literally — never swap `mutex`, `exact_k`, or `requires`:**
    - *"at most one" / "cannot both" / "no two adjacent" (skipping all allowed)*
      → `{"type": "mutex", "indices": [i, j, ...]}` **alone**. Do NOT also add
@@ -73,6 +75,10 @@ Activate automatically when the request involves:
    - `hard_constraints`: `list[dict]` (optional)
    - `sensitivity_runs`: pass `200` for **architecture, strategy, and
      debugging** decisions; leave at default `0` for **math/logic puzzles**.
+     *(On Max-Cut, sensitivity varies node and edge terms independently, so its
+     results there are not meaningful.)*
+   - `sensitivity_time_limit_s`: optional wall-clock cap in seconds (default
+     `10.0`).
 2. If `"status": "error"`, fix the field named in `field`/`message` and re-call.
 3. Inspect `top_states[0]`:
    - Confirm `constraints_satisfied == true`.

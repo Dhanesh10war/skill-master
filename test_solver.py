@@ -101,6 +101,7 @@ def test_architecture_tradeoff_mutex_and_requires() -> None:
         quadratic_interactions=quadratic_interactions,
         hard_constraints=hard_constraints,
         seed=42,
+        solver="qaoa",
     )
 
     assert result["status"] == "ok", f"Unexpected error: {result}"
@@ -211,6 +212,7 @@ def test_math_logic_puzzle_max_cut_4_var() -> None:
         quadratic_interactions=quadratic_interactions,
         hard_constraints=hard_constraints,
         seed=42,
+        solver="qaoa",
     )
 
     assert result["status"] == "ok", f"Unexpected error: {result}"
@@ -274,6 +276,7 @@ def test_trivial_zero_hamiltonian() -> None:
         quadratic_interactions=[],
         hard_constraints=[],
         seed=7,
+        solver="qaoa",
     )
     assert result["status"] == "ok"
     assert result["qaoa"]["hamiltonian_terms"] == 0
@@ -427,6 +430,14 @@ def test_exact_milp_solver_140_vars_and_explicit_qaoa_ceiling() -> None:
     )
     assert res_bad_solver["status"] == "error"
     assert res_bad_solver["field"] == "solver"
+
+    res_auto_small = optimize_decision_space(
+        variables=["a", "b", "c"],
+        linear_weights=[1.0, 2.0, 3.0],
+    )
+    assert res_auto_small["status"] == "ok"
+    assert res_auto_small["solver"] == "milp_exact"
+    assert "qaoa" not in res_auto_small
 
 
 def test_exact_milp_detects_infeasible_constraints() -> None:

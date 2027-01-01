@@ -1,17 +1,21 @@
 # quantum-state-optimizer
 
-A self-contained AI agent skill (`SKILL.md`) and local `FastMCP` server (`server.py`) that solves coupled binary decision problems across **architecture trade-offs**, **product/GTM strategy**, and **combinatorial math/logic puzzles** using Qiskit QAOA phase interference.
+A self-contained AI agent skill (`SKILL.md`) and local `FastMCP` server (`server.py`) that solves coupled binary decision problems across **architecture trade-offs**, **debugging**, **product/GTM strategy**, and **combinatorial math/logic puzzles**.
 
-## How It Works
+## Solver Routing & Limits
 
-1. **QUBO Formulation** — Maximizing standalone values (`linear_weights`) and pairwise interactions (`quadratic_interactions`) becomes minimizing $E(x) = x^\top Q x + c$ with $Q_{ii} = -w_i$ and $Q_{ij} = -J_{ij}$ ($i < j$).
-2. **Algebraic Hard Constraints (`P = 50.0`)** — Enforced without extra ancilla qubits:
-   - `mutex`: $\sum_{i<j \in S} x_i x_j$ (zero iff at most one variable is `1`)
-   - `exact_k`: $(\sum_{i \in S} x_i - k)^2$ (zero iff exactly `k` variables are `1`)
-   - `requires`: $x_a (1 - x_b)$ (zero unless `a = 1` and `b = 0`)
-3. **Ising Mapping** — Substitutes $x_i = \frac{1 - z_i}{2}$ ($z_i \in \{+1, -1\}$) to construct a Qiskit `SparsePauliOp` Hamiltonian in little-endian qubit order.
-4. **QAOA Optimization** — Optimizes a `reps=3` QAOA circuit (`qiskit.circuit.library.qaoa_ansatz`, the non-deprecated Qiskit 2.x factory for `QAOAAnsatz`) on `AerSimulator` via `COBYLA(maxiter=120)` with deterministic seed control, adiabatic ramp initialization ($\gamma > 0, \beta < 0$), Hamiltonian max-coefficient scaling, and a CVaR tail objective ($\alpha = 0.25$, Barkoutsos et al., *Quantum* 4, 256, 2020) so heavy `50.0` constraint penalties do not flatten the feasible-subspace objective landscape.
-5. **Quantum Sampling** — Runs `4096` measurement shots and returns the top 3 collapsed states (bitstrings in variable order `x_0...x_{N-1}`, Qiskit little-endian bitstrings, probabilities, exact classical objective scores, constraint satisfaction checks, and `SELECTED (1)` / `EXCLUDED (0)` mappings).
+- **`solver="auto"` (default) and `solver="milp"`:** Always use exact **HiGHS MILP** (`scipy.optimize.milp` with McCormick linearization, `"solver": "milp_exact"`). Supports up to **`500` binary variables** with zero penalty distortion and proven global optimality.
+- **`solver="qaoa"`:** Runs **only** when explicitly requested (`"solver": "qaoa"`). Supports up to **`14` binary variables** via a classical NumPy statevector simulation of a `reps=3` QAOA ansatz (optimized with `COBYLA(maxiter=120)`, `CVaR(alpha=0.25)`, and `4096` sampled Born-rule shots, ranked by constraint validity then exact objective score). **QAOA here is a classical simulation with no speed or quality advantage over MILP.**
+
+Every response explicitly names the solver executed (`"milp_exact"` or `"qaoa"`). `qaoa` metadata is included only when QAOA actually runs.
+
+## Sensitivity Analysis (Optional, MILP Only)
+
+- Controlled by `sensitivity_runs` (default **`0`**, range `0..1000`) and `sensitivity_time_limit_s` (default **`10.0`** seconds).
+- Per `SKILL.md`, callers pass `sensitivity_runs=200` for **architecture, strategy, and debugging** decisions and leave it at `0` for **math/logic puzzles**.
+- Re-solves with HiGHS MILP under seeded independent perturbations of up to `±25%` on each nonzero linear and quadratic weight (hard constraints are never varied).
+- Leads output with per-variable **`firm_variables`** (match rate `>= 80%`) and **`uncertain_variables`** (match rate `< 80%`), followed by whole-answer `stability` as a secondary number and `most_common_alternative`. If the time limit cuts runs short, `partial_sample` is `true` and `sample_note` reports how many runs completed.
+- **Max-Cut caveat:** Sensitivity analysis on Max-Cut varies node (linear) and edge (quadratic) terms independently rather than underlying graph edge weights, so its results on Max-Cut encodings are not meaningful.
 
 ## Directory Structure
 
@@ -19,7 +23,8 @@ A self-contained AI agent skill (`SKILL.md`) and local `FastMCP` server (`server
 quantum-state-optimizer/
 ├── server.py          # FastMCP server exposing optimize_decision_space
 ├── SKILL.md           # Agent skill instructions for decomposition & synthesis
-├── test_solver.py     # pytest suite covering all 3 domains + math invariants
+├── test_solver.py     # pytest suite covering solvers, invariants, and sensitivity
+├── bench/             # Frozen 30-problem solver & 30-problem word benchmark
 ├── requirements.txt   # Exact pinned runtime & test dependencies
 └── README.md          # Setup and MCP registration instructions
 ```
@@ -50,6 +55,8 @@ python3 -m venv .venv
 }
 ```
 
+> Keep the literal `.venv/bin/python` path (do not resolve the symlink to `/usr/bin/python3`), so Python activates the virtual environment's `site-packages`.
+
 ### One-Command Registration (Claude Code CLI)
 
 ```bash
@@ -64,11 +71,14 @@ Copy or symlink this directory (or `SKILL.md`) into your agent's skills director
 
 | Parameter | Type | Constraints | Description |
 | :--- | :--- | :--- | :--- |
-| `variables` | `list[str]` | `1..14` unique names | Binary decision labels (`0` = Excluded, `1` = Selected) |
+| `variables` | `list[str]` | `1..500` unique names (`1..14` for `solver="qaoa"`) | Binary decision labels (`0` = Excluded, `1` = Selected) |
 | `linear_weights` | `list[float]` | `len == len(variables)`, `[-10.0, 10.0]` | Standalone value of selecting each variable |
 | `quadratic_interactions` | `list[[int, int, float]]` | Optional, `idx_a != idx_b`, weight `[-10.0, 10.0]` | Positive = synergy, negative = conflict |
-| `hard_constraints` | `list[dict]` | Optional (`mutex`, `exact_k`, `requires`) | Strictly penalized rules (`weight = 50.0`) |
-| `shots` | `int` | Optional, default `4096` | Measurement shots on the optimized QAOA circuit |
-| `seed` | `int` | Optional, default `42` | Deterministic seed for optimizer init & simulator |
+| `hard_constraints` | `list[dict]` | Optional (`mutex`, `exact_k`, `requires`) | Strict rules (native linear constraints in MILP; penalty `50.0` in QAOA) |
+| `shots` | `int` | Optional, default `4096` | Born-rule samples when `solver="qaoa"` (unused for MILP) |
+| `seed` | `int` | Optional, default `42` | Deterministic seed for QAOA sampling and sensitivity perturbations |
+| `solver` | `str` | Optional, default `"auto"` | `"auto"` (always `milp_exact`), `"milp"`, or `"qaoa"` (`N <= 14`) |
+| `sensitivity_runs` | `int` | Optional, default `0` (`0..1000`) | Seeded `±25%` MILP sensitivity re-solves (pass `200` for arch/strategy/debug) |
+| `sensitivity_time_limit_s` | `float` | Optional, default `10.0` (`> 0`) | Wall-clock time limit in seconds for sensitivity re-solves |
 
 Malformed inputs return a JSON error object with `"status": "error"`, `"error_type": "validation_error"`, `"field"`, `"message"`, and `"details"` so callers can self-correct.

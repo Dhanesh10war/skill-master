@@ -862,14 +862,11 @@ def optimize_decision_space(
         }
 
     # Qiskit counts keys are little-endian (rightmost char is qubit 0).
-    # Reverse to variable order x_0 x_1 ... x_{N-1} for unambiguous reporting.
-    ranked = sorted(
-        counts.items(),
-        key=lambda item: (-item[1], item[0][::-1]),
-    )[:TOP_K_STATES]
-
-    top_states: list[dict[str, Any]] = []
-    for rank, (qiskit_bitstring, count) in enumerate(ranked, start=1):
+    # Reverse to variable order x_0 x_1 ... x_{N-1}, then rank ALL sampled
+    # states by constraint validity first, exact objective score second, and
+    # measurement probability as tie-breaker (preserving the probability field).
+    evaluated_states: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    for qiskit_bitstring, count in counts.items():
         clean_qiskit = qiskit_bitstring.replace(" ", "")
         var_bitstring = clean_qiskit[::-1]
         bits = [int(ch) for ch in var_bitstring]
@@ -881,19 +878,34 @@ def optimize_decision_space(
             penalty_offset=penalty_offset,
             hard_constraints=clean_constraints,
         )
-        top_states.append(
-            {
-                "rank": rank,
-                "bitstring": var_bitstring,
-                "qiskit_bitstring": clean_qiskit,
-                "probability": round(count / clean_shots, 6),
-                "counts": int(count),
-                **eval_info,
-            }
+        sort_key = (
+            not eval_info["constraints_satisfied"],
+            -eval_info["objective_score"],
+            -int(count),
+            var_bitstring,
         )
+        evaluated_states.append(
+            (
+                sort_key,
+                {
+                    "bitstring": var_bitstring,
+                    "qiskit_bitstring": clean_qiskit,
+                    "probability": round(count / clean_shots, 6),
+                    "counts": int(count),
+                    **eval_info,
+                },
+            )
+        )
+
+    evaluated_states.sort(key=lambda item: item[0])
+    top_states: list[dict[str, Any]] = [
+        {"rank": rank, **state}
+        for rank, (_, state) in enumerate(evaluated_states[:TOP_K_STATES], start=1)
+    ]
 
     return {
         "status": "ok",
+        "solver": "qaoa",
         "num_variables": num_vars,
         "num_states": 1 << num_vars,
         "shots": clean_shots,

@@ -1,111 +1,38 @@
 ---
 name: shipgage
 description: >-
-  Autonomous Playwright browser QA, 2/2 deterministic defect verification,
-  regression test synthesis (.spec.ts / JUnit XML), and read-only fix diff
-  generation via the `shipgage` CLI and MCP server. Use when verifying a web
-  app before shipping, debugging UI/console/network/layout/protocol regressions,
-  or checking responsive 390px and 1366px views.
+  Runs autonomous Playwright browser QA, 2/2 defect replay, `.spec.ts`/JUnit
+  export, and read-only fix diffs via `shipgage` CLI/MCP against live HTTP(S)
+  web apps (390px/1366px, console, network, 2xx GraphQL/tRPC). Do not use for
+  pure backend/CLI code, OpenAPI schemas, or architectural trade-offs.
 ---
 
-# ShipGage Web QA & Regression Verification
+# shipgage
 
-Use ShipGage (`npx -y shipgage`) to crawl a web application through its accessibility tree, reproduce candidate bugs across isolated Playwright contexts (`2/2` deterministic replay gate), export Playwright `.spec.ts` regression tests and JUnit XML, and synthesize minimal read-only code fixes.
+## Fast-Path Selector
 
-## When to Use (and When Not To)
+- **Pre-push local dev gate** -> `node scripts/check_shipgage.mjs --url http://127.0.0.1:4173 --mode pre-push --allow-private --json` (preview command first with `--dry-run`).
+- **Staging/preview audit + `.spec.ts` / JUnit** -> `node scripts/check_shipgage.mjs --url https://staging.example.com --mode audit --v2 --out-dir ./shipgage-specs --junit ./shipgage-junit.xml --json`.
+- **Interactive coding-agent loop** -> MCP tools (config snippet: `examples/mcp-config.json`): `qaforge_verify_url`, `qaforge_replay_defect`, `qaforge_synthesize_fix`, and worker-backed `qaforge_get_share_report`, `qaforge_triage_disposition`.
 
-**Use when:**
-- Verifying a local dev server (`http://127.0.0.1:5173`, `http://localhost:3000`) before committing or opening a PR
-- Running headless browser QA against preview or staging deployments (`https://...`)
-- Inspecting console exceptions, failed network requests (`>= 400`), broken images, GraphQL/tRPC protocol errors inside `2xx` responses, dead-end CTAs, accessibility gaps, and desktop (`1366x900`) vs. mobile (`390x844`) layout overlaps
-- Re-verifying a single previously broken selector after applying a fix
+## Workflow
 
-**Do not use when:**
-- Auditing pure backend/CLI/library code with no rendered web UI
-- Running destructive end-to-end flows against production data without explicit opt-in and a dedicated test environment
-- Relying on control-plane tools (`qaforge_get_share_report`, `qaforge_triage_disposition`) without a configured ShipGage worker URL and API key
+1. Preview or run `scripts/check_shipgage.mjs` (or call `qaforge_verify_url` with `allowPrivateTargets: true` for localhost only). Enable `--v2` / `QAFORGE_FF_ENGINE_V2=true` to catch `2xx` GraphQL/tRPC errors.
+2. Triage findings: fix `defects` (`2/2` deterministic) first; treat `intermittentWarnings` (`1/2`) as flaky; review `coverageGaps`.
+3. Optionally pass defective source files to `qaforge_synthesize_fix` for an in-memory unified diff (never writes to disk).
+4. **Closed-loop check before replying:** after applying a fix, call `qaforge_replay_defect` (confirm `reproduced: false`) **and** re-run `scripts/check_shipgage.mjs --mode pre-push` expecting exit `0`. Report any exit `3` `coverageGaps` or `1`/`2` recovery steps from `references/cli-and-mcp.md`.
 
-## Prerequisites
+## Pitfalls (`Never -> Always`)
 
-Requires Node.js `>= 20` and Playwright Chromium:
+| Never | Always |
+| :--- | :--- |
+| Bypass `169.254.169.254` or non-HTTP(S) SSRF blocks | Fix the target URL; exit `2` is a hard safety gate |
+| Run `--allow-destructive` against production | Restrict destructive flows to isolated test environments |
+| Omit `QAFORGE_FF_ENGINE_V2=true` when auditing GraphQL/tRPC apps | Pass `--v2` (disabled by default in `shipgage@1.0.0`) |
+| Call `qaforge_get_share_report` or `qaforge_triage_disposition` without worker config | Use only when worker URL + API key are configured |
+| Assume `isError: true` returns `field`/`details` | Parse `{ error: "..." }` secret-scrubbed payload and retry once |
 
-```bash
-npx -y shipgage --help
-```
+## Conditional Pointers
 
-If Chromium is not yet installed:
-
-```bash
-npx playwright install chromium
-```
-
-## Workflow 1: Fast CLI Verification & Regression Export
-
-Run an autonomous crawl and fail cleanly in CI or pre-push checks when `2/2` verified defects are found:
-
-```bash
-# Public preview / staging URL (set QAFORGE_FF_ENGINE_V2=true to enable 2xx GraphQL/tRPC protocol error detection)
-QAFORGE_FF_ENGINE_V2=true npx -y shipgage \
-  --url https://staging.example.com \
-  --out-dir ./shipgage-specs \
-  --junit ./shipgage-junit.xml \
-  --max-pages 10 \
-  --fail-on-defect
-
-# Local dev server pre-push gate (exits non-zero on verified defects or incomplete coverage)
-npx -y shipgage pre-push --url http://127.0.0.1:4173 --max-pages 5
-```
-
-CLI exit codes and recovery:
-
-| Exit Code | Meaning | Recovery |
-| :--- | :--- | :--- |
-| `0` | Passed (`defectsCount === 0`) | Proceed |
-| `1` | Verified `2/2` defects found (`--fail-on-defect` / `pre-push`) or runtime error | Fix reported defects, or check stderr if Chromium is missing |
-| `2` | Invalid arguments or URL blocked by SSRF security policy | Fix CLI flags/URL; never bypass metadata (`169.254.169.254`) or non-HTTP(S) blocks |
-| `3` | Incomplete coverage (`--fail-on-incomplete` / `pre-push` skipped frames/roots) | Review `coverageGaps` and verify cross-origin/closed-shadow surfaces manually |
-
-Useful flags:
-- `--max-pages <n>`: limit same-origin crawl breadth (default `10`)
-- `--out-dir <dir>`: write generated Playwright `.spec.ts` regression tests
-- `--junit <path>`: write JUnit XML report for CI test reporters
-- `--no-private`: strictly block localhost and RFC1918 targets
-- `--allow-destructive`: opt in to clicking controls matching delete/cancel/purge labels (disabled by default)
-- `--video`: record WebM session replay artifacts
-- `--verbose`: stream per-step crawl logs and full error stack traces to stderr
-- `QAFORGE_FF_ENGINE_V2=true` (env var): enables engine-v2 checks including GraphQL/tRPC protocol errors hidden inside HTTP `2xx` responses (disabled by default in `shipgage@1.0.0`). Note: standalone no-op `<button>` dead-end CTAs may still pass unchecked without interactive flow heuristics.
-
-## Workflow 2: Coding-Agent Loop via MCP (`shipgage mcp`)
-
-```json
-{
-  "mcpServers": {
-    "shipgage": {
-      "command": "npx",
-      "args": ["-y", "shipgage", "mcp", "--allow-private"]
-    }
-  }
-}
-```
-
-### Recommended Agent Loop
-
-1. **Audit target:** Call `qaforge_verify_url` (`url`, optional `maxPages` 1–10, `allowPrivateTargets: true` for localhost dev servers, `includeSpecs: true`).
-2. **Triage output cleanly:**
-   - Fix `defects` first (`2/2` deterministically reproduced).
-   - Treat `intermittentWarnings` (`1/2`) as flaky signals rather than hard blockers.
-   - Review `coverageGaps` (closed shadow roots or cross-origin frames blocked by policy).
-3. **Synthesize a minimal patch (optional):** Pass the verified defect and relevant source contents (`{ [repoPath]: utf8Content }`) to `qaforge_synthesize_fix` to obtain a read-only unified diff without modifying files directly.
-4. **Apply fix and re-verify:** Edit the code, then call `qaforge_replay_defect` (`url`, `selector`, `title`, `vector`, `allowPrivateTargets`) to confirm `reproduced: false`.
-   - Supported `vector` values: `ConsoleException`, `FailedNetwork`, `BrokenImage`, `LayoutCollision`, `Accessibility`, `DeadEndFlow`, `VisualRegression`, `ProtocolError`.
-5. **Control-plane snapshots / dispositions (only when configured with a worker URL):**
-   - `qaforge_get_share_report`: fetch a secret-scrubbed `/share/:token` defect snapshot (`token`, optional `workerUrl`).
-   - `qaforge_triage_disposition`: record `open`, `false_positive`, `third_party_noise`, or `accepted_risk` (`projectId`, `signature`, `disposition`, optional `note`, `suppressedDays` 1–90).
-6. **Handle tool errors:** MCP tool errors return `isError: true` with a secret-scrubbed JSON `{ error: "..." }` payload (not `field`/`details`). Read the message, fix the URL/input or missing prerequisite, and retry once.
-
-## Security & Operational Guardrails
-
-- **Private network protection:** `qaforge_verify_url` and `qaforge_replay_defect` reject private/loopback IPs unless `allowPrivateTargets: true` (or `--allow-private` in MCP) is explicitly supplied; cloud metadata endpoints (`169.254.169.254`) and non-HTTP(S) URLs are always blocked.
-- **Destructive action blocklist:** Controls matching delete, purge, cancel, terminate, drop, destroy, wipe, or revoke-all are skipped unless `--allow-destructive` / `allowDestructiveActions: true` is explicitly set.
-- **Secret scrubbing:** Auth headers, cookies, bearer tokens, passwords, and sensitive query parameters (`token`, `key`, `secret`, `session`, `auth`, `code`, `sig`) are replaced with `[redacted]` before returning tool payloads.
-- **Read-only synthesis:** `qaforge_synthesize_fix` returns unified diffs in memory and never writes directly to workspace files.
+- Read `references/cli-and-mcp.md` **only** for exit-code recovery, full CLI flag list, `vector` enum values, or security/redaction rules.
+- Copy `examples/mcp-config.json` **only** when registering the MCP server in an IDE/agent config.

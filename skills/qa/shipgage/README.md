@@ -84,10 +84,18 @@ Set `SHIPGAGE_OFFLINE=1` when `shipgage@1.0.0` is already in your local npm cach
 
 ```text
 skills/qa/shipgage/
-├── SKILL.md                           # Agent activation, CLI/MCP workflows, and caveats
+├── SKILL.md                           # Lean routing, fast-path CLI/MCP loop, pitfalls
+├── scripts/
+│   └── check_shipgage.mjs             # Zero-dep SSRF-safe CLI wrapper (--dry-run, --v2, --json)
+├── references/
+│   └── cli-and-mcp.md                 # Full flags, exit-code recovery, vectors, guardrails
+├── examples/
+│   └── mcp-config.json                # Copy-ready MCP registration snippet
 ├── README.md                          # Install, benchmark summary, and honest limits
 ├── package.json                       # Node >=20 test/bench scripts
-├── tests/contract.test.mjs            # 6 Chromium-free CLI & MCP contract tests
+├── tests/
+│   ├── contract.test.mjs              # 6 Chromium-free CLI & MCP contract tests
+│   └── wrapper.test.mjs               # Offline SSRF/dry-run/flag unit tests
 └── bench/
     ├── fixture_server.mjs             # Local deterministic 7-route HTTP test app
     ├── run_bench.mjs                  # Dual-mode (default vs. engine_v2) benchmark runner

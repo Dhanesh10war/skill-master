@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "shipgage": {
+      "command": "npx",
+      "args": ["-y", "shipgage", "mcp", "--allow-private"]
+    }
+  }
+}

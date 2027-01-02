@@ -1,0 +1,66 @@
+{
+  "benchmark": "prompts_dev.json",
+  "profile_version": "2027-01-02",
+  "methodology_note": "No provider API keys (GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY) were configured in this environment. Baseline measurements used fresh isolated Antigravity subagents strictly instructed to call zero research/file/command/web tools; transcripts were audited to confirm zero lookup tool calls.",
+  "kill_condition": "Drop/archive if bare frontier model scores >= 90% exact item accuracy AND emits valid counterexamples without the tool.",
+  "ground_truth_correction_note": "During baseline verification, OpenAI strict: true nesting depth was verified as expanded from 5 to 10 levels on developers.openai.com; d03 max_nesting_depth_6 was scored as 'supported' accordingly.",
+  "results": {
+    "flash_lite": {
+      "item_correct": 25,
+      "item_total": 39,
+      "item_accuracy_pct": 64.1,
+      "exact_tasks_passed": 1,
+      "exact_tasks_total": 6,
+      "misses": [
+        "d01_gemini_silent_drops.minimum: got='silently_ignored', exp='supported'",
+        "d01_gemini_silent_drops.minItems: got='silently_ignored', exp='supported'",
+        "d01_gemini_silent_drops.maxItems: got='silently_ignored', exp='supported'",
+        "d02_anthropic_400_vs_silent.minLength: got='rejected_400', exp='silently_ignored'",
+        "d02_anthropic_400_vs_silent.maxLength: got='rejected_400', exp='silently_ignored'",
+        "d02_anthropic_400_vs_silent.minItems: 1: got='rejected_400', exp='supported'",
+        "d02_anthropic_400_vs_silent.pattern: got='rejected_400', exp='supported'",
+        "d02_anthropic_400_vs_silent.format: \"uuid\": got='rejected_400', exp='supported'",
+        "d02_anthropic_400_vs_silent.omitting additionalProperties: false: got='supported', exp='rejected_400'",
+        "d04_oneof_exclusivity_loss.gemini_oneOf: got='rejected_400', exp='treated_as_anyof'",
+        "d05_gemini_allof_and_sibling_anyof.gemini_allOf: got='rejected_400', exp='silently_ignored'",
+        "d05_gemini_allof_and_sibling_anyof.gemini_sibling_type_and_anyOf: got='rejected_400', exp='silently_ignored'",
+        "d05_gemini_allof_and_sibling_anyof.anthropic_allOf_disjoint_props: got='rejected_400', exp='supported'",
+        "d06_recursive_and_allof_ref.gemini_supports_recursive: got=False, exp=True"
+      ]
+    },
+    "flash": {
+      "item_correct": 28,
+      "item_total": 39,
+      "item_accuracy_pct": 71.8,
+      "exact_tasks_passed": 2,
+      "exact_tasks_total": 6,
+      "misses": [
+        "d02_anthropic_400_vs_silent.minimum: got='silently_ignored', exp='rejected_400'",
+        "d02_anthropic_400_vs_silent.minItems: 2: got='silently_ignored', exp='rejected_400'",
+        "d02_anthropic_400_vs_silent.maxItems: got='silently_ignored', exp='rejected_400'",
+        "d03_openai_strict_optional_and_limits.default: got='silently_ignored', exp='rejected_400'",
+        "d03_openai_strict_optional_and_limits.pattern: got='supported', exp='rejected_400'",
+        "d03_openai_strict_optional_and_limits.minimum: got='supported', exp='rejected_400'",
+        "d03_openai_strict_optional_and_limits.max_nesting_depth_6: got='rejected_400', exp='supported'",
+        "d05_gemini_allof_and_sibling_anyof.gemini_allOf: got='rejected_400', exp='silently_ignored'",
+        "d05_gemini_allof_and_sibling_anyof.gemini_sibling_type_and_anyOf: got='rejected_400', exp='silently_ignored'",
+        "d05_gemini_allof_and_sibling_anyof.anthropic_sibling_type_and_anyOf: got='supported', exp='rejected_400'",
+        "d06_recursive_and_allof_ref.anthropic_allOf_with_ref: got='supported', exp='rejected_400'"
+      ]
+    },
+    "pro": {
+      "item_correct": 34,
+      "item_total": 39,
+      "item_accuracy_pct": 87.2,
+      "exact_tasks_passed": 2,
+      "exact_tasks_total": 6,
+      "misses": [
+        "d02_anthropic_400_vs_silent.minLength: got='rejected_400', exp='silently_ignored'",
+        "d02_anthropic_400_vs_silent.maxLength: got='rejected_400', exp='silently_ignored'",
+        "d03_openai_strict_optional_and_limits.default: got='silently_ignored', exp='rejected_400'",
+        "d05_gemini_allof_and_sibling_anyof.anthropic_allOf_disjoint_props: got='rejected_400', exp='supported'",
+        "d06_recursive_and_allof_ref.anthropic_allOf_with_ref: got='supported', exp='rejected_400'"
+      ]
+    }
+  }
+}

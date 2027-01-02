@@ -18,7 +18,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Run repository hygiene & gate checks
-        run: python3 scripts/check_repo.py
+        run: |
+          python3 scripts/check_repo.py
+          python3 scripts/audit_skills.py
 
   entry-tests:
     needs: repo-gate

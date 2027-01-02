@@ -40,7 +40,15 @@ Frozen benchmark under [`bench/`](bench/) (`30` solver problems `N=6..150`, `30`
 ```text
 quantum-state-optimizer/
 ├── server.py          # FastMCP server exposing optimize_decision_space
-├── SKILL.md           # Agent skill instructions for decomposition & synthesis
+├── SKILL.md           # Lean routing & operational workflow (progressive disclosure)
+├── scripts/
+│   └── validate_payload.py  # Zero-dep preflight validator (--normalize, --dry-run, --json)
+├── references/
+│   └── algebraic-and-sensitivity.md  # Max-Cut/SAT expansion & sensitivity synthesis
+├── examples/
+│   └── payloads.json  # Golden mutex, exact_k, and Max-Cut JSON payloads
+├── tests/
+│   └── test_validate_payload.py  # Zero-dep validator unit tests
 ├── test_solver.py     # pytest suite (24 tests; QAOA tests auto-skip without [qaoa])
 ├── bench/             # Frozen 30-problem solver & 30-problem word benchmark
 ├── pyproject.toml     # Standard package metadata with optional [qaoa] extra

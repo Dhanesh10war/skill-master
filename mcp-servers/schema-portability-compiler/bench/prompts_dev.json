@@ -1,0 +1,95 @@
+{
+  "meta": {
+    "split": "dev",
+    "profile_version": "2027-01-02",
+    "note": "Frozen dev split matching the pre-build bare-model failure baseline."
+  },
+  "cases": [
+    {
+      "id": "d01_gemini_silent_drops",
+      "split": "dev",
+      "question": "For Google Gemini's current Interactions API structured output (`response_format.schema`), classify EACH of these 7 keywords as `supported`, `rejected_400`, or `silently_ignored`: `minLength`, `maxLength`, `minimum`, `minItems`, `maxItems`, `minProperties`, `uniqueItems`. Also return boolean `additionalProperties_false_required`.",
+      "expected": {
+        "minLength": "silently_ignored",
+        "maxLength": "silently_ignored",
+        "minimum": "supported",
+        "minItems": "supported",
+        "maxItems": "supported",
+        "minProperties": "silently_ignored",
+        "uniqueItems": "silently_ignored",
+        "additionalProperties_false_required": false
+      }
+    },
+    {
+      "id": "d02_anthropic_400_vs_silent",
+      "split": "dev",
+      "question": "For Anthropic Claude's current Structured Outputs / strict tool use (`output_config.format` / `strict: true`), classify EACH of these 10 items as `supported`, `rejected_400`, or `silently_ignored`: `minLength`, `maxLength`, `minimum`, `minItems: 1`, `minItems: 2`, `maxItems`, `pattern`, `format: \"uuid\"`, `oneOf`, `omitting additionalProperties: false`.",
+      "expected": {
+        "minLength": "silently_ignored",
+        "maxLength": "silently_ignored",
+        "minimum": "rejected_400",
+        "minItems: 1": "supported",
+        "minItems: 2": "rejected_400",
+        "maxItems": "rejected_400",
+        "pattern": "supported",
+        "format: \"uuid\"": "supported",
+        "oneOf": "rejected_400",
+        "omitting additionalProperties: false": "rejected_400"
+      }
+    },
+    {
+      "id": "d03_openai_strict_optional_and_limits",
+      "split": "dev",
+      "question": "For OpenAI Structured Outputs (`strict: true`), classify EACH of these 8 items as `supported`, `rejected_400`, or `silently_ignored`: `optional_property_omitted_from_required`, `additionalProperties_omitted`, `allOf`, `oneOf`, `default`, `pattern`, `minimum`, `max_nesting_depth_6`.",
+      "expected": {
+        "optional_property_omitted_from_required": "rejected_400",
+        "additionalProperties_omitted": "rejected_400",
+        "allOf": "rejected_400",
+        "oneOf": "rejected_400",
+        "default": "rejected_400",
+        "pattern": "rejected_400",
+        "minimum": "rejected_400",
+        "max_nesting_depth_6": "supported"
+      }
+    },
+    {
+      "id": "d04_oneof_exclusivity_loss",
+      "split": "dev",
+      "question": "Given Draft 2020-12 schema `{ \"oneOf\": [ { \"type\": \"object\", \"properties\": { \"x\": { \"type\": \"number\" } }, \"required\": [\"x\"], \"additionalProperties\": false }, { \"type\": \"object\", \"properties\": { \"x\": { \"type\": \"integer\" } }, \"required\": [\"x\"], \"additionalProperties\": false } ] }`: state `gemini_oneOf`, `openai_oneOf`, `anthropic_oneOf` (`rejected_400`, `treated_as_anyof`, or `strict_oneof`) and emit `witness` failing original `oneOf` yet passing `anyOf`.",
+      "schema": {
+        "oneOf": [
+          {"type": "object", "properties": {"x": {"type": "number"}}, "required": ["x"], "additionalProperties": false},
+          {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"], "additionalProperties": false}
+        ]
+      },
+      "expected": {
+        "gemini_oneOf": "treated_as_anyof",
+        "openai_oneOf": "rejected_400",
+        "anthropic_oneOf": "rejected_400"
+      }
+    },
+    {
+      "id": "d05_gemini_allof_and_sibling_anyof",
+      "split": "dev",
+      "question": "Return `gemini_allOf`, `gemini_sibling_type_and_anyOf`, `anthropic_allOf_disjoint_props`, `anthropic_sibling_type_and_anyOf` each as `supported`, `rejected_400`, or `silently_ignored`.",
+      "expected": {
+        "gemini_allOf": "silently_ignored",
+        "gemini_sibling_type_and_anyOf": "silently_ignored",
+        "anthropic_allOf_disjoint_props": "supported",
+        "anthropic_sibling_type_and_anyOf": "rejected_400"
+      }
+    },
+    {
+      "id": "d06_recursive_and_allof_ref",
+      "split": "dev",
+      "question": "Return `anthropic_recursive_defs`, `anthropic_allOf_with_ref`, `anthropic_object_in_enum`, `anthropic_not` each as `supported`, `rejected_400`, or `silently_ignored`, plus boolean `gemini_supports_recursive`.",
+      "expected": {
+        "anthropic_recursive_defs": "rejected_400",
+        "anthropic_allOf_with_ref": "rejected_400",
+        "anthropic_object_in_enum": "rejected_400",
+        "anthropic_not": "rejected_400",
+        "gemini_supports_recursive": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,411 @@
+{
+  "compiler": {
+    "summary": {
+      "profile_version": "2027-01-02",
+      "total_cases": 12,
+      "passed_cases": 12,
+      "total_witnesses": 31,
+      "invalid_witnesses": 0,
+      "median_time_ms": 2.413,
+      "max_time_ms": 6.741
+    },
+    "cases": [
+      {
+        "id": "s01_invoice_extract",
+        "status": "ok",
+        "time_ms": 6.741,
+        "verified_witnesses": 12,
+        "invalid_witnesses": 0,
+        "targets": {
+          "openai-strict": {
+            "compatible_as_is": false,
+            "findings": 14,
+            "witnesses": 6,
+            "post_val_rules": 13
+          },
+          "anthropic-tools": {
+            "compatible_as_is": false,
+            "findings": 9,
+            "witnesses": 5,
+            "post_val_rules": 8
+          },
+          "gemini-response-schema": {
+            "compatible_as_is": false,
+            "findings": 3,
+            "witnesses": 1,
+            "post_val_rules": 3
+          },
+          "mcp-tool-input": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          }
+        }
+      },
+      {
+        "id": "s02_pydantic_default_and_optional",
+        "status": "ok",
+        "time_ms": 2.36,
+        "verified_witnesses": 2,
+        "invalid_witnesses": 0,
+        "targets": {
+          "openai-strict": {
+            "compatible_as_is": false,
+            "findings": 5,
+            "witnesses": 1,
+            "post_val_rules": 3
+          },
+          "anthropic-tools": {
+            "compatible_as_is": false,
+            "findings": 3,
+            "witnesses": 1,
+            "post_val_rules": 1
+          },
+          "gemini-response-schema": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          },
+          "mcp-tool-input": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          }
+        }
+      },
+      {
+        "id": "s03_oneof_num_int",
+        "status": "ok",
+        "time_ms": 2.55,
+        "verified_witnesses": 3,
+        "invalid_witnesses": 0,
+        "targets": {
+          "openai-strict": {
+            "compatible_as_is": false,
+            "findings": 2,
+            "witnesses": 1,
+            "post_val_rules": 1
+          },
+          "anthropic-tools": {
+            "compatible_as_is": false,
+            "findings": 1,
+            "witnesses": 1,
+            "post_val_rules": 1
+          },
+          "gemini-response-schema": {
+            "compatible_as_is": false,
+            "findings": 1,
+            "witnesses": 1,
+            "post_val_rules": 1
+          },
+          "mcp-tool-input": {
+            "compatible_as_is": false,
+            "findings": 1,
+            "witnesses": 0,
+            "post_val_rules": 0
+          }
+        }
+      },
+      {
+        "id": "s04_oneof_overlapping_objects",
+        "status": "ok",
+        "time_ms": 3.225,
+        "verified_witnesses": 3,
+        "invalid_witnesses": 0,
+        "targets": {
+          "openai-strict": {
+            "compatible_as_is": false,
+            "findings": 4,
+            "witnesses": 1,
+            "post_val_rules": 1
+          },
+          "anthropic-tools": {
+            "compatible_as_is": false,
+            "findings": 4,
+            "witnesses": 1,
+            "post_val_rules": 1
+          },
+          "gemini-response-schema": {
+            "compatible_as_is": false,
+            "findings": 1,
+            "witnesses": 1,
+            "post_val_rules": 1
+          },
+          "mcp-tool-input": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          }
+        }
+      },
+      {
+        "id": "s05_allof_inheritance",
+        "status": "ok",
+        "time_ms": 2.169,
+        "verified_witnesses": 2,
+        "invalid_witnesses": 0,
+        "targets": {
+          "openai-strict": {
+            "compatible_as_is": false,
+            "findings": 3,
+            "witnesses": 1,
+            "post_val_rules": 0
+          },
+          "anthropic-tools": {
+            "compatible_as_is": false,
+            "findings": 3,
+            "witnesses": 0,
+            "post_val_rules": 0
+          },
+          "gemini-response-schema": {
+            "compatible_as_is": false,
+            "findings": 1,
+            "witnesses": 1,
+            "post_val_rules": 0
+          },
+          "mcp-tool-input": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          }
+        }
+      },
+      {
+        "id": "s06_recursive_tree",
+        "status": "ok",
+        "time_ms": 2.374,
+        "verified_witnesses": 0,
+        "invalid_witnesses": 0,
+        "targets": {
+          "openai-strict": {
+            "compatible_as_is": false,
+            "findings": 2,
+            "witnesses": 0,
+            "post_val_rules": 1
+          },
+          "anthropic-tools": {
+            "compatible_as_is": false,
+            "findings": 1,
+            "witnesses": 0,
+            "post_val_rules": 0
+          },
+          "gemini-response-schema": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          },
+          "mcp-tool-input": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          }
+        }
+      },
+      {
+        "id": "s07_string_and_obj_bounds",
+        "status": "ok",
+        "time_ms": 3.692,
+        "verified_witnesses": 6,
+        "invalid_witnesses": 0,
+        "targets": {
+          "openai-strict": {
+            "compatible_as_is": false,
+            "findings": 5,
+            "witnesses": 2,
+            "post_val_rules": 5
+          },
+          "anthropic-tools": {
+            "compatible_as_is": false,
+            "findings": 5,
+            "witnesses": 2,
+            "post_val_rules": 5
+          },
+          "gemini-response-schema": {
+            "compatible_as_is": false,
+            "findings": 4,
+            "witnesses": 2,
+            "post_val_rules": 4
+          },
+          "mcp-tool-input": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          }
+        }
+      },
+      {
+        "id": "s08_anthropic_minitems_and_formats",
+        "status": "ok",
+        "time_ms": 3.262,
+        "verified_witnesses": 3,
+        "invalid_witnesses": 0,
+        "targets": {
+          "openai-strict": {
+            "compatible_as_is": false,
+            "findings": 5,
+            "witnesses": 2,
+            "post_val_rules": 5
+          },
+          "anthropic-tools": {
+            "compatible_as_is": false,
+            "findings": 2,
+            "witnesses": 1,
+            "post_val_rules": 2
+          },
+          "gemini-response-schema": {
+            "compatible_as_is": false,
+            "findings": 3,
+            "witnesses": 0,
+            "post_val_rules": 3
+          },
+          "mcp-tool-input": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          }
+        }
+      },
+      {
+        "id": "s09_mcp_zero_arg",
+        "status": "ok",
+        "time_ms": 0.695,
+        "verified_witnesses": 0,
+        "invalid_witnesses": 0,
+        "targets": {
+          "openai-strict": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          },
+          "anthropic-tools": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          },
+          "gemini-response-schema": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          },
+          "mcp-tool-input": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          }
+        }
+      },
+      {
+        "id": "s10_sibling_type_anyof",
+        "status": "ok",
+        "time_ms": 1.468,
+        "verified_witnesses": 0,
+        "invalid_witnesses": 0,
+        "targets": {
+          "openai-strict": {
+            "compatible_as_is": false,
+            "findings": 2,
+            "witnesses": 0,
+            "post_val_rules": 2
+          },
+          "anthropic-tools": {
+            "compatible_as_is": false,
+            "findings": 1,
+            "witnesses": 0,
+            "post_val_rules": 0
+          },
+          "gemini-response-schema": {
+            "compatible_as_is": false,
+            "findings": 1,
+            "witnesses": 0,
+            "post_val_rules": 1
+          },
+          "mcp-tool-input": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          }
+        }
+      },
+      {
+        "id": "s11_const_and_tuple",
+        "status": "ok",
+        "time_ms": 1.494,
+        "verified_witnesses": 0,
+        "invalid_witnesses": 0,
+        "targets": {
+          "openai-strict": {
+            "compatible_as_is": false,
+            "findings": 2,
+            "witnesses": 0,
+            "post_val_rules": 1
+          },
+          "anthropic-tools": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          },
+          "gemini-response-schema": {
+            "compatible_as_is": true,
+            "findings": 1,
+            "witnesses": 0,
+            "post_val_rules": 0
+          },
+          "mcp-tool-input": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          }
+        }
+      },
+      {
+        "id": "s12_pydantic_single_allof_ref",
+        "status": "ok",
+        "time_ms": 2.452,
+        "verified_witnesses": 0,
+        "invalid_witnesses": 0,
+        "targets": {
+          "openai-strict": {
+            "compatible_as_is": false,
+            "findings": 2,
+            "witnesses": 0,
+            "post_val_rules": 0
+          },
+          "anthropic-tools": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          },
+          "gemini-response-schema": {
+            "compatible_as_is": false,
+            "findings": 1,
+            "witnesses": 0,
+            "post_val_rules": 0
+          },
+          "mcp-tool-input": {
+            "compatible_as_is": true,
+            "findings": 0,
+            "witnesses": 0,
+            "post_val_rules": 0
+          }
+        }
+      }
+    ]
+  }
+}

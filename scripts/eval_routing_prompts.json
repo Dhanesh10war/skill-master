@@ -1,0 +1,24 @@
+{
+  "prompts": [
+    {"id": "p01", "kind": "target", "expected": "quantum-state-optimizer", "text": "Pick the best subset of 6 caching/compute/CDN components with mutex constraints, dependencies, and pairwise synergy weights."},
+    {"id": "p02", "kind": "target", "expected": "quantum-state-optimizer", "text": "Solve a weighted Max-Cut problem on this 5-node graph."},
+    {"id": "p03", "kind": "target", "expected": "quantum-state-optimizer", "text": "Isolate which combination of 4 coupled subsystem faults maximizes explained symptoms when fault A requires B and C/D are mutually exclusive."},
+    {"id": "p04", "kind": "target", "expected": "quantum-state-optimizer", "text": "Allocate a constrained Q1 GTM budget across 5 channels with cross-channel cannibalization penalties."},
+    {"id": "p05", "kind": "target", "expected": "schema-portability-compiler", "text": "Why does OpenAI strict mode return 400 invalid_schema on this Pydantic model while Gemini accepts it?"},
+    {"id": "p06", "kind": "target", "expected": "schema-portability-compiler", "text": "Audit our MCP tool inputSchema for keywords silently ignored by Gemini Interactions API and emit counterexample JSON payloads."},
+    {"id": "p07", "kind": "target", "expected": "schema-portability-compiler", "text": "Does Anthropic Claude accept minItems: 2 and minLength: 5 in output_config.format?"},
+    {"id": "p08", "kind": "target", "expected": "schema-portability-compiler", "text": "Check if this Draft-07 schema with definitions and oneOf compiles cleanly across OpenAI, Anthropic, and Gemini."},
+    {"id": "p09", "kind": "target", "expected": "shipgage", "text": "Run headless QA on http://127.0.0.1:5173 before pushing and check 390px mobile vs 1366px desktop layout overlaps."},
+    {"id": "p10", "kind": "target", "expected": "shipgage", "text": "Catch hidden GraphQL protocol errors inside HTTP 200 responses on our staging web app and export Playwright .spec.ts tests."},
+    {"id": "p11", "kind": "target", "expected": "shipgage", "text": "Re-verify selector button#checkout after our aria-label fix to confirm the accessibility defect no longer reproduces."},
+    {"id": "p12", "kind": "target", "expected": "shipgage", "text": "Crawl our preview deployment for console exceptions, broken images, and failed network requests without clicking delete buttons."},
+    {"id": "p13", "kind": "negative", "expected": "none", "text": "Compare AWS vs GCP pricing models qualitatively in two short paragraphs."},
+    {"id": "p14", "kind": "negative", "expected": "none", "text": "Debug a Python KeyError in a pure CLI CSV parser script (no web UI, no LLM schemas, no optimization)."},
+    {"id": "p15", "kind": "negative", "expected": "none", "text": "Write a PostgreSQL migration to add a nullable email column to users."},
+    {"id": "p16", "kind": "negative", "expected": "none", "text": "Our frontend uses an AI API returning JSON — explain how React useEffect cleanup prevents stale state."},
+    {"id": "e01", "kind": "edge", "expected": "none", "text": "Our web checkout API returns HTTP 400 on form submit — pick the best architectural option between adding retries, queuing, or circuit breakers."},
+    {"id": "e02", "kind": "edge", "expected": "none", "text": "Validate this local OpenAPI JSON Schema file used by our Playwright test fixtures (no LLM provider APIs or MCP tool schemas involved)."},
+    {"id": "e03", "kind": "edge", "expected": "none", "text": "Compare OpenAI, Anthropic, and Gemini pricing and latency qualitatively to help us decide which vendor to try first."},
+    {"id": "e04", "kind": "edge", "expected": "none", "text": "How do I make a TypeScript interface property optional using `?` in a React component?"}
+  ]
+}

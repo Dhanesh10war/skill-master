@@ -1,0 +1,37 @@
+{
+  "architecture_mutex_requires": {
+    "variables": ["serverless", "kubernetes", "postgresql", "redis", "cdn"],
+    "linear_weights": [3.0, 1.0, 5.0, 2.5, 1.5],
+    "quadratic_interactions": [
+      [0, 2, 2.0],
+      [0, 4, 1.0],
+      [2, 3, 2.5],
+      [1, 4, -1.0]
+    ],
+    "hard_constraints": [
+      {"type": "mutex", "indices": [0, 1]},
+      {"type": "requires", "if_index": 3, "then_index": 2}
+    ],
+    "sensitivity_runs": 200
+  },
+  "strict_exact_k": {
+    "variables": ["region_us", "region_eu", "region_ap"],
+    "linear_weights": [4.0, 3.5, 2.0],
+    "quadratic_interactions": [],
+    "hard_constraints": [
+      {"type": "exact_k", "indices": [0, 1, 2], "k": 1}
+    ],
+    "sensitivity_runs": 200
+  },
+  "weighted_max_cut_3_cycle": {
+    "variables": ["n0", "n1", "n2"],
+    "linear_weights": [2.0, 2.0, 2.0],
+    "quadratic_interactions": [
+      [0, 1, -2.0],
+      [1, 2, -2.0],
+      [0, 2, -2.0]
+    ],
+    "hard_constraints": [],
+    "sensitivity_runs": 0
+  }
+}

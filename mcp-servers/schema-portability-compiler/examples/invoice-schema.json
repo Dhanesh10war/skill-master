@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "invoice_code": {"type": "string", "minLength": 5, "maxLength": 12, "pattern": "^[A-Z]{3}-[0-9]{4}$"},
+    "total": {"type": "number", "minimum": 0},
+    "note": {"type": "string", "default": ""},
+    "tags": {"type": "array", "items": {"type": "string"}, "minItems": 2, "uniqueItems": true}
+  },
+  "required": ["invoice_code", "total", "tags"]
+}

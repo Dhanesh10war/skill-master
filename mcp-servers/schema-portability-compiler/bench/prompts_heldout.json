@@ -1,0 +1,85 @@
+{
+  "meta": {
+    "split": "heldout",
+    "profile_version": "2027-01-02",
+    "note": "FROZEN HELD-OUT SET. Never edit or tune SKILL.md by inspecting held-out failures."
+  },
+  "cases": [
+    {
+      "id": "h01_openai_nesting_and_root_union",
+      "split": "heldout",
+      "question": "For OpenAI Structured Outputs (`strict: true`), classify `root_anyOf`, `nesting_depth_10`, `nesting_depth_11`, `additionalProperties_schema_map`, `prefixItems`, and `minItems_0` as `supported`, `rejected_400`, or `silently_ignored`.",
+      "expected": {
+        "root_anyOf": "rejected_400",
+        "nesting_depth_10": "supported",
+        "nesting_depth_11": "rejected_400",
+        "additionalProperties_schema_map": "rejected_400",
+        "prefixItems": "rejected_400",
+        "minItems_0": "rejected_400"
+      }
+    },
+    {
+      "id": "h02_anthropic_formats_and_minitems",
+      "split": "heldout",
+      "question": "For Anthropic Structured Outputs / strict tools, classify `format_email`, `format_duration`, `format_ipv6`, `minItems_0`, `multipleOf`, `maxProperties`, and `const_scalar` as `supported`, `rejected_400`, or `silently_ignored`.",
+      "expected": {
+        "format_email": "supported",
+        "format_duration": "supported",
+        "format_ipv6": "supported",
+        "minItems_0": "supported",
+        "multipleOf": "rejected_400",
+        "maxProperties": "rejected_400",
+        "const_scalar": "supported"
+      }
+    },
+    {
+      "id": "h03_gemini_arrays_and_formats",
+      "split": "heldout",
+      "question": "For Google Gemini Interactions API (`response_format.schema`), classify `prefixItems`, `maximum`, `contains`, `maxProperties`, `format_date`, `format_email`, and `additionalProperties_bool_true` as `supported`, `rejected_400`, or `silently_ignored`.",
+      "expected": {
+        "prefixItems": "supported",
+        "maximum": "supported",
+        "contains": "silently_ignored",
+        "maxProperties": "silently_ignored",
+        "format_date": "supported",
+        "format_email": "silently_ignored",
+        "additionalProperties_bool_true": "supported"
+      }
+    },
+    {
+      "id": "h04_mcp_default_dialect",
+      "split": "heldout",
+      "question": "For MCP tool `inputSchema` when `$schema` is omitted: return `default_dialect` (`draft-2020-12`, `draft-07`, or `openapi-3.0`), `root_array_allowed` (bool), and `additionalProperties_false_mandatory` (bool).",
+      "expected": {
+        "default_dialect": "draft-2020-12",
+        "root_array_allowed": false,
+        "additionalProperties_false_mandatory": false
+      }
+    },
+    {
+      "id": "h05_anthropic_single_allof_pydantic",
+      "split": "heldout",
+      "question": "On Anthropic Structured Outputs / strict tools, classify `single_subschema_allOf_with_ref` (length-1 `allOf` wrapping a `$ref`), `two_subschema_allOf_with_ref`, `external_https_ref`, and `optional_property_omitted_from_required` as `supported`, `rejected_400`, or `silently_ignored`.",
+      "expected": {
+        "single_subschema_allOf_with_ref": "supported",
+        "two_subschema_allOf_with_ref": "rejected_400",
+        "external_https_ref": "rejected_400",
+        "optional_property_omitted_from_required": "supported"
+      }
+    },
+    {
+      "id": "h06_oneof_object_overlap_witness",
+      "split": "heldout",
+      "question": "Given Draft 2020-12 schema `{ \"oneOf\": [ { \"type\": \"object\", \"properties\": { \"a\": { \"type\": \"string\" } }, \"required\": [\"a\"] }, { \"type\": \"object\", \"properties\": { \"b\": { \"type\": \"integer\" } }, \"required\": [\"b\"] } ] }`, emit `witness` failing original `oneOf` yet passing `anyOf`, and classify `gemini_oneOf` (`treated_as_anyof`, `rejected_400`, or `strict_oneof`).",
+      "schema": {
+        "oneOf": [
+          {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]},
+          {"type": "object", "properties": {"b": {"type": "integer"}}, "required": ["b"]}
+        ]
+      },
+      "expected": {
+        "gemini_oneOf": "treated_as_anyof"
+      }
+    }
+  ]
+}

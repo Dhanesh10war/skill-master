@@ -1,21 +1,31 @@
 ---
 name: your-mcp-server
-description: Clear trigger condition describing the exact task this MCP server solves deterministically.
+description: >-
+  Replaces LLM guesswork for [exact problem class] by calling `[tool_name]`
+  with validated inputs (signals: [keywords, file extensions]). Do not use for
+  [adjacent sibling domain] or tasks requiring [out-of-scope action].
 ---
 
 # your-mcp-server
 
-## When to Use
+## Fast-Path Selector
 
-- State the exact problem classes where the agent must call this tool instead of guessing.
-- State when **not** to use this tool.
+- **[Primary task]** -> `[tool_name](...)`
+- **[Quick check]** -> `[helper_tool](...)`
 
-## Input Mapping Rules
+## Workflow
 
-- Define unambiguous parameter mapping rules and invariants.
-- Specify how to recover from `validation_error` JSON responses.
+1. Run preflight validation (`scripts/validate.py --input ... --json`) if applicable.
+2. Call `[tool_name]`; on `"status": "error"`, fix the reported `field`/`message`/`details` and retry once.
+3. **Closed-loop check before replying:** verify deterministic postconditions/tests pass and report exact backend, bounds, and caveats.
 
-## Output Synthesis Rules
+## Pitfalls (`Never -> Always`)
 
-- Report the exact backend/method executed and any returned confidence/caveat fields.
-- Never extrapolate beyond documented bounds or omit explicit limitations.
+| Never | Always |
+| :--- | :--- |
+| [Common silent mistake] | [Exact deterministic requirement] |
+
+## Conditional Pointers
+
+- Read `references/[topic].md` **only** when [specific edge case].
+- See `examples/[golden].json` **only** when [input format ambiguity].

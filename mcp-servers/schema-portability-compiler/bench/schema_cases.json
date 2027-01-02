@@ -1,0 +1,162 @@
+[
+  {
+    "id": "s01_invoice_extract",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "invoice_code": {"type": "string", "minLength": 5, "maxLength": 12, "pattern": "^[A-Z]{3}-[0-9]{4}$"},
+        "total": {"type": "number", "minimum": 0, "maximum": 100000},
+        "discount_pct": {"type": "number", "minimum": 0, "maximum": 100},
+        "tags": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 5, "uniqueItems": true},
+        "due_date": {"type": "string", "format": "date"}
+      },
+      "required": ["invoice_code", "total", "tags"]
+    }
+  },
+  {
+    "id": "s02_pydantic_default_and_optional",
+    "schema": {
+      "$defs": {
+        "Meta": {
+          "type": "object",
+          "properties": {"source": {"type": "string", "default": "api"}, "note": {"type": "string"}},
+          "required": ["source"]
+        }
+      },
+      "type": "object",
+      "properties": {"meta": {"$ref": "#/$defs/Meta"}, "count": {"type": "integer", "minimum": 1}},
+      "required": ["meta", "count"]
+    }
+  },
+  {
+    "id": "s03_oneof_num_int",
+    "schema": {
+      "oneOf": [
+        {"type": "object", "properties": {"x": {"type": "number"}}, "required": ["x"], "additionalProperties": false},
+        {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"], "additionalProperties": false}
+      ]
+    }
+  },
+  {
+    "id": "s04_oneof_overlapping_objects",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "choice": {
+          "oneOf": [
+            {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]},
+            {"type": "object", "properties": {"b": {"type": "integer"}}, "required": ["b"]}
+          ]
+        }
+      },
+      "required": ["choice"]
+    }
+  },
+  {
+    "id": "s05_allof_inheritance",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "record": {
+          "allOf": [
+            {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+            {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
+          ]
+        }
+      },
+      "required": ["record"]
+    }
+  },
+  {
+    "id": "s06_recursive_tree",
+    "schema": {
+      "$defs": {
+        "TreeNode": {
+          "type": "object",
+          "properties": {
+            "label": {"type": "string"},
+            "children": {"type": "array", "items": {"$ref": "#/$defs/TreeNode"}, "minItems": 0}
+          },
+          "required": ["label", "children"],
+          "additionalProperties": false
+        }
+      },
+      "type": "object",
+      "properties": {"root": {"$ref": "#/$defs/TreeNode"}},
+      "required": ["root"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "id": "s07_string_and_obj_bounds",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "username": {"type": "string", "minLength": 3, "maxLength": 20},
+        "labels": {"type": "object", "minProperties": 1, "maxProperties": 3, "additionalProperties": {"type": "string"}}
+      },
+      "required": ["username", "labels"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "id": "s08_anthropic_minitems_and_formats",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "format": "uuid"},
+        "email": {"type": "string", "format": "email"},
+        "items_one": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "items_two": {"type": "array", "items": {"type": "string"}, "minItems": 2},
+        "ratio": {"type": "number", "multipleOf": 0.25}
+      },
+      "required": ["id", "email", "items_one", "items_two", "ratio"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "id": "s09_mcp_zero_arg",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "id": "s10_sibling_type_anyof",
+    "schema": {
+      "type": "object",
+      "anyOf": [{"required": ["a"]}, {"required": ["b"]}],
+      "properties": {"a": {"type": "string"}, "b": {"type": "string"}},
+      "additionalProperties": false
+    }
+  },
+  {
+    "id": "s11_const_and_tuple",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "version": {"const": "v1"},
+        "coords": {"type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}]}
+      },
+      "required": ["version", "coords"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "id": "s12_pydantic_single_allof_ref",
+    "schema": {
+      "$defs": {
+        "Owner": {
+          "type": "object",
+          "properties": {"handle": {"type": "string"}},
+          "required": ["handle"],
+          "additionalProperties": false
+        }
+      },
+      "type": "object",
+      "properties": {"owner": {"allOf": [{"$ref": "#/$defs/Owner"}], "description": "Account owner"}},
+      "required": ["owner"],
+      "additionalProperties": false
+    }
+  }
+]
